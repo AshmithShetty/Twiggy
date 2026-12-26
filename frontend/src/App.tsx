@@ -31,7 +31,7 @@ import {
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, ApiError, apiUrl, clearToken, getToken, setToken, streamApi } from "./api";
-import { speak, startVoiceInput, stopSpeaking } from "./speech";
+import { speak, startAudioRecording, stopSpeaking, type AudioRecording } from "./speech";
 
 type User = {
   id: string;
@@ -93,6 +93,21 @@ function explain(error: unknown): string {
   return "Something went wrong. Please try again.";
 }
 
+function explainMicrophoneError(error: unknown): string {
+  if (error instanceof DOMException) {
+    if (error.name === "NotAllowedError" || error.name === "SecurityError") {
+      return "Microphone access was denied. Allow microphone access for this site, then try again.";
+    }
+    if (error.name === "NotFoundError" || error.name === "DevicesNotFoundError") {
+      return "No microphone was found. Connect a microphone and try again.";
+    }
+    if (error.name === "NotReadableError" || error.name === "TrackStartError") {
+      return "The microphone is unavailable or being used by another app.";
+    }
+  }
+  return error instanceof Error ? error.message : "Could not record audio. Please try again.";
+}
+
 function App(): JSX.Element {
   const [wakeState, setWakeState] = useState<"waking" | "ready" | "slow">("waking");
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -105,7 +120,7 @@ function App(): JSX.Element {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
-  const [voiceActive, setVoiceActive] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<"idle" | "requesting" | "recording" | "transcribing">("idle");
   const [autoVoice, setAutoVoice] = useState(
     () => window.localStorage.getItem("twiggy-genie-auto-voice") !== "false",
   );
@@ -138,6 +153,8 @@ function App(): JSX.Element {
   const chatEndRef = useRef<HTMLDivElement>(null);
   const speechTimer = useRef<number | null>(null);
   const autoVoiceRef = useRef(autoVoice);
+  const recordingRef = useRef<AudioRecording | null>(null);
+  const recordingTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const match = window.location.pathname.match(/^\/group\/([A-Za-z0-9_-]+)\/?$/);
@@ -202,6 +219,11 @@ function App(): JSX.Element {
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [turns, busy]);
+
+  useEffect(() => () => {
+    if (recordingTimerRef.current !== null) window.clearTimeout(recordingTimerRef.current);
+    recordingRef.current?.cancel();
+  }, []);
 
   useEffect(() => {
     autoVoiceRef.current = autoVoice;
@@ -315,6 +337,11 @@ function App(): JSX.Element {
   };
 
   const logout = (): void => {
+    if (recordingTimerRef.current !== null) window.clearTimeout(recordingTimerRef.current);
+    recordingTimerRef.current = null;
+    recordingRef.current?.cancel();
+    recordingRef.current = null;
+    setVoiceStatus("idle");
     clearToken();
     setAuthUser(null);
     setCart({ cart_id: null, restaurant_id: null, revision: 0, items: [], subtotal: 0 });
@@ -507,11 +534,56 @@ function App(): JSX.Element {
     }
   };
 
-  const playVoice = (): void => {
-    startVoiceInput(
-      (transcript) => setDraft((current) => current ? `${current} ${transcript}` : transcript),
-      setVoiceActive,
-    );
+  const finishVoiceInput = async (): Promise<void> => {
+    const recording = recordingRef.current;
+    if (!recording) return;
+    recordingRef.current = null;
+    if (recordingTimerRef.current !== null) window.clearTimeout(recordingTimerRef.current);
+    recordingTimerRef.current = null;
+    setVoiceStatus("transcribing");
+    try {
+      const audio = await recording.stop();
+      if (!audio.size) throw new Error("No audio was captured. Please try again.");
+      const extension = audio.type.includes("mp4")
+        ? "m4a"
+        : audio.type.includes("ogg")
+          ? "ogg"
+          : audio.type.includes("wav")
+            ? "wav"
+            : "webm";
+      const form = new FormData();
+      form.append("file", audio, `voice.${extension}`);
+      const result = await api<{ text: string }>("/api/speech/transcribe", { method: "POST", body: form });
+      if (!result.text) throw new Error("I couldn’t hear any words. Please try again.");
+      setDraft((current) => current ? `${current} ${result.text}` : result.text);
+      setNotice("Voice transcription is ready. Review it, then send your message.");
+    } catch (caught) {
+      setError(explainMicrophoneError(caught));
+    } finally {
+      setVoiceStatus("idle");
+    }
+  };
+
+  const playVoice = async (): Promise<void> => {
+    if (voiceStatus === "recording") {
+      await finishVoiceInput();
+      return;
+    }
+    if (voiceStatus !== "idle" || busy) return;
+    setError("");
+    setVoiceStatus("requesting");
+    try {
+      const recording = await startAudioRecording();
+      recordingRef.current = recording;
+      setVoiceStatus("recording");
+      recordingTimerRef.current = window.setTimeout(() => {
+        setNotice("Maximum recording time reached. Transcribing your recording.");
+        void finishVoiceInput();
+      }, 60_000);
+    } catch (caught) {
+      setVoiceStatus("idle");
+      setError(explainMicrophoneError(caught));
+    }
   };
 
   const selectedOrderStatus = selectedOrder ? (liveStatus ?? selectedOrder.status) : null;
@@ -665,7 +737,7 @@ function App(): JSX.Element {
                   <h1>What sounds good, {authUser.name.split(" ")[0]}?</h1>
                   <p>Ask naturally. Genie will find options that fit your preferences.</p>
                 </div>
-                <button className="voice-info" onClick={() => setNotice("Voice ordering uses your browser's speech recognition and speech synthesis.")}><AudioLines size={17} /> Voice ready</button>
+                <button className="voice-info" onClick={() => setNotice("Voice audio is sent to Groq for transcription. Your browser will ask for microphone permission.")}><AudioLines size={17} /> Voice ready</button>
               </div>
               <div className="suggestion-strip">
                 <div className="suggestion-icon"><Clock3 size={17} /></div>
@@ -681,26 +753,31 @@ function App(): JSX.Element {
                     <div className={`message-row ${turn.role}`} key={`${index}-${turn.content.slice(0, 14)}`}>
                       {turn.role === "assistant" && <div className="genie-avatar"><Sparkles size={15} /></div>}
                       <div className="message-content">
-                        <div className={`message-bubble ${turn.role}`}>
-                          {turn.role === "assistant" ? (
-                            <div className="message-markdown">
-                              <ReactMarkdown
-                                remarkPlugins={[remarkGfm]}
-                                components={{
-                                  table: ({ children }) => (
-                                    <div className="table-wrap">
-                                      <table>{children}</table>
-                                    </div>
-                                  ),
-                                }}
-                              >
-                                {turn.content}
-                              </ReactMarkdown>
-                            </div>
-                          ) : turn.content}
-                        </div>
+                        {turn.content && (
+                          <div className={`message-bubble ${turn.role}`}>
+                            {turn.role === "assistant" ? (
+                              <div className="message-markdown">
+                                <ReactMarkdown
+                                  remarkPlugins={[remarkGfm]}
+                                  components={{
+                                    table: ({ children }) => (
+                                      <div className="table-wrap">
+                                        <table>{children}</table>
+                                      </div>
+                                    ),
+                                  }}
+                                >
+                                  {turn.content}
+                                </ReactMarkdown>
+                              </div>
+                            ) : turn.content}
+                          </div>
+                        )}
+                        {busy && turn.role === "assistant" && index === turns.length - 1 && !turn.content && (
+                          <div className="typing-bubble" role="status" aria-label="Genie is thinking"><i /><i /><i /></div>
+                        )}
                         {turn.toolCalls && turn.toolCalls.length > 0 && <ToolTrace calls={turn.toolCalls} />}
-                        {turn.role === "assistant" && (
+                        {turn.role === "assistant" && turn.content && (
                           <div className="speech-controls">
                             <button className="speak-button" onClick={() => speak(turn.content)} title="Read reply aloud">
                               <Volume2 size={13} /> Listen
@@ -722,7 +799,6 @@ function App(): JSX.Element {
                       </div>
                     </div>
                   ))}
-                  {busy && <div className="message-row assistant"><div className="genie-avatar"><Sparkles size={15} /></div><div className="typing-bubble"><i /><i /><i /></div></div>}
                   <div ref={chatEndRef} />
                 </div>
                 <form className="composer" onSubmit={(event) => void sendMessage(event)}>
@@ -739,10 +815,38 @@ function App(): JSX.Element {
                     rows={1}
                     aria-label="Message Genie"
                   />
-                  <button type="button" className={`composer-icon ${voiceActive ? "recording" : ""}`} onClick={playVoice} title="Speak your request"><Mic size={18} /></button>
+                  <button
+                    type="button"
+                    className={`composer-icon ${voiceStatus === "recording" ? "recording" : ""}`}
+                    onClick={() => void playVoice()}
+                    disabled={busy || voiceStatus === "requesting" || voiceStatus === "transcribing"}
+                    title={
+                      voiceStatus === "recording"
+                        ? "Stop recording and transcribe"
+                        : voiceStatus === "transcribing"
+                          ? "Transcribing audio"
+                          : "Record a voice request"
+                    }
+                    aria-label={
+                      voiceStatus === "recording"
+                        ? "Stop recording and transcribe"
+                        : voiceStatus === "transcribing"
+                          ? "Transcribing audio"
+                          : "Record a voice request"
+                    }
+                  >
+                    {voiceStatus === "recording" ? <Square size={16} /> : voiceStatus === "requesting" || voiceStatus === "transcribing" ? <LoaderCircle className="spin" size={18} /> : <Mic size={18} />}
+                  </button>
                   <button className="send-button" disabled={busy || !draft.trim()} aria-label="Send message"><Send size={17} /></button>
                 </form>
-                <div className="composer-note"><ShieldCheck size={12} /> Genie checks your food preferences before adding to your cart.</div>
+                <div className="composer-note">
+                  {voiceStatus === "recording" ? <Square size={12} /> : <ShieldCheck size={12} />}
+                  {voiceStatus === "recording"
+                    ? "Recording… select stop to transcribe. Maximum 60 seconds."
+                    : voiceStatus === "transcribing"
+                      ? "Transcribing your voice request…"
+                      : "Genie checks your food preferences before adding to your cart."}
+                </div>
               </div>
             </section>
           )}

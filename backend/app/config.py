@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
     groq_model: str = "openai/gpt-oss-20b"
+    groq_transcription_model: str = "whisper-large-v3-turbo"
     llm_input_usd_per_1m: float | None = None
     llm_output_usd_per_1m: float | None = None
     frontend_origins: str = "http://localhost:5173"

@@ -1,19 +1,6 @@
-type SpeechResultEvent = Event & {
-  results: ArrayLike<ArrayLike<{ transcript: string }>>;
-};
-
-type SpeechRecognitionLike = {
-  lang: string;
-  interimResults: boolean;
-  onresult: ((event: SpeechResultEvent) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start(): void;
-};
-
-type SpeechWindow = Window & {
-  SpeechRecognition?: new () => SpeechRecognitionLike;
-  webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+export type AudioRecording = {
+  stop: () => Promise<Blob>;
+  cancel: () => void;
 };
 
 function cleanMarkdown(text: string): string {
@@ -69,24 +56,76 @@ function speechFriendlyText(markdown: string): string {
   return spokenLines.filter(Boolean).join(". ");
 }
 
-export function startVoiceInput(onText: (text: string) => void, onState: (active: boolean) => void): void {
-  const browser = window as SpeechWindow;
-  const Recognition = browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
-  if (!Recognition) {
-    onState(false);
-    return;
+export async function startAudioRecording(): Promise<AudioRecording> {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    throw new Error("Audio recording is not supported in this browser. Try a current version of Chrome, Edge, Firefox, or Safari.");
   }
-  const recognition = new Recognition();
-  recognition.lang = "en-IN";
-  recognition.interimResults = false;
-  recognition.onresult = (event) => {
-    const transcript = event.results[0]?.[0]?.transcript;
-    if (transcript) onText(transcript);
+
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const mimeType = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/mp4",
+    "audio/ogg;codecs=opus",
+    "audio/wav",
+  ].find((candidate) => MediaRecorder.isTypeSupported(candidate));
+  let recorder: MediaRecorder;
+  try {
+    recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+  } catch (error) {
+    stream.getTracks().forEach((track) => track.stop());
+    throw error;
+  }
+
+  const chunks: Blob[] = [];
+  let recordingError: Error | null = null;
+  recorder.addEventListener("dataavailable", (event: BlobEvent) => {
+    if (event.data.size > 0) chunks.push(event.data);
+  });
+  const releaseMicrophone = (): void => {
+    stream.getTracks().forEach((track) => track.stop());
   };
-  recognition.onerror = () => onState(false);
-  recognition.onend = () => onState(false);
-  recognition.start();
-  onState(true);
+  recorder.addEventListener("error", () => {
+    recordingError = new Error("The audio recording failed. Please try again.");
+    releaseMicrophone();
+  });
+  try {
+    recorder.start();
+  } catch (error) {
+    releaseMicrophone();
+    throw error;
+  }
+
+  let stopped: Promise<Blob> | null = null;
+  return {
+    stop: () => {
+      if (stopped) return stopped;
+      stopped = new Promise<Blob>((resolve, reject) => {
+        if (recorder.state === "inactive") {
+          releaseMicrophone();
+          if (recordingError) reject(recordingError);
+          else resolve(new Blob(chunks, { type: recorder.mimeType || mimeType || "application/octet-stream" }));
+          return;
+        }
+        recorder.addEventListener(
+          "stop",
+          () => {
+            releaseMicrophone();
+            if (recordingError) reject(recordingError);
+            else resolve(new Blob(chunks, { type: recorder.mimeType || mimeType || "application/octet-stream" }));
+          },
+          { once: true },
+        );
+        recorder.stop();
+      });
+      return stopped;
+    },
+    cancel: () => {
+      if (recorder.state !== "inactive") recorder.stop();
+      releaseMicrophone();
+      chunks.length = 0;
+    },
+  };
 }
 
 export function speak(text: string): void {

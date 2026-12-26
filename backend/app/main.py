@@ -11,10 +11,11 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile, status
 from fastapi import Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from openai import APIError, AsyncOpenAI
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
@@ -48,6 +49,18 @@ from app.schemas import (
 )
 from app.security import create_access_token, decode_access_token, hash_password, verify_password
 from app.seed import seed_database
+
+MAX_TRANSCRIPTION_UPLOAD_BYTES = 25 * 1024 * 1024
+AUDIO_MIME_TYPES = {
+    ".flac": "audio/flac",
+    ".m4a": "audio/mp4",
+    ".mp3": "audio/mpeg",
+    ".mp4": "audio/mp4",
+    ".oga": "audio/ogg",
+    ".ogg": "audio/ogg",
+    ".wav": "audio/wav",
+    ".webm": "audio/webm",
+}
 
 
 @asynccontextmanager
@@ -354,6 +367,44 @@ async def chat(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     return await respond_to_chat(db, user, message=body.message, session_id=body.session_id)
+
+
+@app.post("/api/speech/transcribe")
+async def transcribe_speech(
+    file: UploadFile = File(...),
+    user: User = Depends(require_user),
+) -> dict[str, str]:
+    try:
+        filename = file.filename or ""
+        extension = filename.rsplit(".", 1)[-1].casefold() if "." in filename else ""
+        suffix = f".{extension}"
+        content_type = AUDIO_MIME_TYPES.get(suffix)
+        if content_type is None:
+            raise HTTPException(status_code=415, detail="Unsupported audio format. Record audio as WebM, MP4, WAV, OGG, MP3, or FLAC.")
+        if not settings.groq_api_key.strip() or settings.groq_api_key.casefold().startswith(("replace-", "your-")):
+            raise HTTPException(status_code=503, detail="Speech transcription is not configured. Set GROQ_API_KEY on the backend.")
+
+        audio_data = await file.read(MAX_TRANSCRIPTION_UPLOAD_BYTES + 1)
+        if not audio_data:
+            raise HTTPException(status_code=422, detail="The audio recording is empty.")
+        if len(audio_data) > MAX_TRANSCRIPTION_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Audio recordings must be 25 MB or smaller.")
+
+        client = AsyncOpenAI(api_key=settings.groq_api_key, base_url=settings.groq_base_url)
+        try:
+            result = await client.audio.transcriptions.create(
+                model=settings.groq_transcription_model,
+                file=(f"recording{suffix}", audio_data, content_type),
+                response_format="json",
+            )
+        except APIError as exc:
+            logger.exception("Groq speech transcription request failed.")
+            raise HTTPException(status_code=502, detail="Speech transcription failed. Please try recording again.") from exc
+        finally:
+            await client.close()
+        return {"text": result.text.strip()}
+    finally:
+        await file.close()
 
 
 @app.post("/api/chat/stream")

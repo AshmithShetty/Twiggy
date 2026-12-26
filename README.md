@@ -10,7 +10,7 @@ Twiggy Genie is a food-ordering web app, commerce API, and authenticated MCP ser
 - MCP tools at `/mcp`, authenticated by the user's bearer token.
 - Genie chat using Groq's OpenAI-compatible API with the Groq-hosted `openai/gpt-oss-20b` model, streaming tool calls, and server-side tool execution.
 - Server-side checks for user isolation, diet, Jain-friendly dishes, declared and conservative name-derived allergens, restaurant state, explicit budget limits, one-time confirmations, and a second confirmation above ₹2,000.
-- Streaming chat with a readable live tool trace, live cart, order status via SSE, speech input/output where supported by the browser, Hinglish instructions, group-order links, recent-order preference context, and time/weather suggestions.
+- Streaming chat with a readable live tool trace, live cart, order status via SSE, authenticated Groq Whisper voice transcription, browser speech output, Hinglish instructions, group-order links, recent-order preference context, and time/weather suggestions.
 - Large Vercel-side wake-up screen that waits for the Render API and seeded menu readiness endpoint.
 - Eval runner for all 40 sample intents and focused commerce tests.
 
@@ -104,7 +104,9 @@ Create a Render Blueprint from the repository using `render.yaml`, or create a P
 - Start command: `cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers`
 - Health check path: `/api/healthz`
 
-Set `APP_ENV=production`, a unique `APP_SECRET_KEY`, the Neon `DATABASE_URL`, `GROQ_API_KEY`, and the remaining values below. Never reuse the sample secret or commit production secrets.
+Set `APP_ENV=production`, a unique `APP_SECRET_KEY`, the Neon `DATABASE_URL`, `GROQ_API_KEY`, and the remaining values below. Never reuse the sample secret or commit production secrets. `GROQ_TRANSCRIPTION_MODEL` defaults to `whisper-large-v3-turbo`; Render receives this default from `render.yaml`.
+
+Voice input records audio in the browser after the user grants microphone permission, then posts it to the authenticated backend endpoint `/api/speech/transcribe`. The backend sends the audio to Groq and returns the transcript for the user to review before sending it to Genie. The API key remains on the backend; audio uploads are limited to 25 MB and are not retained by the app after the request. Microphone capture requires a secure context (HTTPS in production; localhost is secure for local development).
 
 | Render setting | Value |
 |---|---|

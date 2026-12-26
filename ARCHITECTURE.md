@@ -9,7 +9,7 @@ Browser
         v
   FastAPI (Render) ---- MCP Streamable HTTP at /mcp
         | \
-        |  +---- HTTPS chat completions ----> Groq API (openai/gpt-oss-20b)
+        |  +---- HTTPS chat + audio transcription ----> Groq API
         v
   Neon PostgreSQL
 
@@ -52,5 +52,5 @@ The browser opens the Vercel page immediately and polls Render's readiness endpo
 
 Vercel serves static assets; it does not host the MCP server or LLM key. The browser's API base URL points to Render. Render CORS allows only configured frontend origins. Secrets are injected through provider environment settings.
 
-Genie uses the OpenAI-compatible Python client against Groq's API endpoint. Groq returns tool-call requests; the Render application executes them through the shared tool service, applies commerce guardrails, and sends results back in the streamed conversation. The Groq API key stays in the backend environment and is never sent to the browser.
+Genie uses the OpenAI-compatible Python client against Groq's API endpoint. Groq returns tool-call requests; the Render application executes them through the shared tool service, applies commerce guardrails, and sends results back in the streamed conversation. Voice input is captured by the browser's media recorder and uploaded to an authenticated API route; the backend transcribes it through Groq's Whisper endpoint. The Groq API key stays in the backend environment and is never sent to the browser.
 
