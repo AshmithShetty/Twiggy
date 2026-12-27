@@ -6,6 +6,38 @@ Twiggy Genie is a food-ordering web app, commerce API, and authenticated MCP ser
 - Live API: https://twiggy-genie-api-r2az.onrender.com
 - Live MCP endpoint: https://twiggy-genie-api-r2az.onrender.com/mcp
 
+## Try the demo
+
+Open the [live app](https://twiggy-beta-gules.vercel.app), select **Sign in**, and use one of these public accounts:
+
+| Account | Email | Password | City | Profile |
+|---|---|---|---|---|
+| Demo 1 | `demo1@gmail.com` | `demo1` | Bengaluru | Vegetarian, peanut allergy, ₹1,000 budget |
+| Demo 2 | `demo2@gmail.com` | `demo2` | Delhi | Jain, gluten allergy, ₹600 budget |
+| Demo 3 | `demo3@gmail.com` | `demo3` | Mumbai | Non-vegetarian, no listed allergens, ₹1,200 budget |
+
+These accounts are shared. See [Test login for the web app](#test-login-for-the-web-app) for account behavior and an isolated signup option.
+
+## Feature status
+
+| Requirement | Status | Evidence or condition |
+|---|---|---|
+| M1: auth and profile | Implemented | Signup, login, address, city, diet, allergens, budget, and user-owned data |
+| M2: commerce API | Implemented | Dataset search, menus, guarded carts and orders, ETA, and status simulator |
+| M3: remote MCP | Implemented | Authenticated `/mcp`, typed tools, and preview-bound order placement |
+| M4: Genie agent | Implemented | Multi-turn edits, one-question clarification, verified cards, and explicit confirmation |
+| M5: code guardrails | Implemented | Diet, allergen, budget, restaurant, and confirmation checks in commerce code |
+| M6: evaluations | Implemented | 40 HTTP sample tasks and a 15-turn conversation review; measured results below |
+| G1: streaming and trace | Implemented | SSE chat stages, text deltas for model replies, and visible tool calls |
+| G2: preference memory | Implemented | Recent-order suggestions and user-scoped chat history |
+| G3: live tracking | Implemented | Authenticated SSE status updates in orders and chat |
+| Bonus: voice | Implemented with keys | Groq Whisper input requires `GROQ_API_KEY`; browser speech output requires browser support |
+| Bonus: Hinglish | Partial | Bedrock is instructed to follow the user's language; verified catalogue replies currently use English templates |
+| Bonus: group orders | Implemented | Shared links with participant additions |
+| Bonus: time and weather | Implemented | Time-based suggestions and weather-backed suggestions when the weather service responds |
+
+The status table describes code paths, not a guarantee that every deployed optional provider key is present. Food requests are checked against the available dataset; an unavailable exact dish is reported as unavailable.
+
 ## What is implemented
 
 - Signup, login, food profile, city, address, allergens, diet, and default budget.
@@ -68,6 +100,38 @@ Requirements: Python 3.12+ and Node.js 20+. PostgreSQL and Docker are not requir
 The local database file is created automatically. The test suite creates an isolated in-memory SQLite database and does not need a local database service.
 
 The signup and profile forms open an Amazon Location map after a city is selected when `AWS_LOCATION_WEB_API_KEY` is configured. Users can search an Indian address, click the map, drag the pin, or use browser location. The backend rejects a pin more than 60 km from the selected city centre. Users can still type an address when the web key is absent. If coordinates are unavailable, ETA uses the centre of the selected city and remains an estimate.
+
+## Test login for the web app
+
+The three permanent public demo accounts are listed at the top of this README. They are created automatically when the API starts with `DEMO_ACCOUNTS_ENABLED=true` (the default). Render connects to Neon before creating them. They are ordinary login accounts with hashed passwords, separate user IDs, and separate carts, chats, and orders. The demo addresses and map pins use the listed city centers.
+
+Open the [live web app](https://twiggy-beta-gules.vercel.app), select **Sign in**, and enter any row's email and password. These credentials are intentionally public and short for judging; ordinary signup still requires a password of at least 10 characters. Anyone using the same demo account can see and change its cart, chat, orders, and profile. On API restart, the seeder restores each demo account's listed password and profile but keeps its user ID, cart, chat, and order history. If an email was already registered by a different, non-demo user, startup stops rather than taking over that account. Set `DEMO_ACCOUNTS_ENABLED=false` to disable automatic seeding.
+
+For an isolated test, create a disposable account on the web app instead: select **Create account**, enter a unique email, a password of at least 10 characters, a city, diet, budget, and delivery address, then submit. Sign out and use **Sign in** with the same email and password. Email verification is not required. A map pin is optional; an address is required.
+
+For a repeatable API-created test login, this PowerShell example creates a unique vegetarian account and verifies that the login endpoint accepts it. The printed email and password also work in the web sign-in form. Use a fresh account for each tester:
+
+```powershell
+$email = "twiggy-judge-$([guid]::NewGuid().ToString('N'))@example.com"
+$password = 'TwiggyJudge2026!'
+$profile = @{
+  name = 'Twiggy Judge'
+  email = $email
+  password = $password
+  city = 'Bengaluru'
+  diet = 'veg'
+  allergens = @('peanut')
+  budget = 500
+  address = 'Test address, Bengaluru'
+} | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri 'https://twiggy-genie-api-r2az.onrender.com/api/auth/signup' -ContentType 'application/json' -Body $profile | Out-Null
+$login = Invoke-RestMethod -Method Post -Uri 'https://twiggy-genie-api-r2az.onrender.com/api/auth/login' -ContentType 'application/json' -Body (@{ email = $email; password = $password } | ConvertTo-Json)
+"Email: $email"
+"Password: $password"
+"Login user: $($login.user.email)"
+```
+
+The separate evaluation-token endpoint below creates an account with a random, unrecoverable password. Its token is for API and MCP tests, not for signing in through the web form.
 
 ### Amazon Location keys
 
@@ -148,6 +212,7 @@ Voice input records audio in the browser after the user grants microphone permis
 | `AWS_LOCATION_ROUTES_API_KEY` | Backend-only Routes key; enables road-distance ETAs |
 | `BEDROCK_MODEL_ID` | `global.amazon.nova-2-lite-v1:0` |
 | `EVAL_TOKEN_ENABLED` | `true` while competition evaluators need the test-token endpoint |
+| `DEMO_ACCOUNTS_ENABLED` | `true` to create and maintain the three public demo logins at API startup |
 
 The Neon URL must use the `postgresql+psycopg://` driver form.
 
@@ -194,15 +259,25 @@ The runner uses fresh users, calls the chat HTTP endpoint, sends `yes` after an 
 |---|---:|
 | Sample entries run | 40 |
 | Distinct request texts | 13 |
-| Task success | 35/40 (87.5%) |
+| Task success | 34/40 (85%) |
 | Constraint violations | 0 |
 | Average tool calls | 2.10 |
-| Average end-to-end latency | 132.69 ms |
+| Average end-to-end latency | 176.93 ms |
 | Estimated model cost for these 40 requests | $0.00 |
 
-The sample requests used the validated catalogue path, so they made zero model calls. This is not a price estimate for open-ended Bedrock conversations. Five failed entries ask for unavailable combinations: the named Spice House 7 is absent from the dataset (6); chicken biryani is absent from the Delhi and Pune catalogues (15, 29); and no dessert priced below ₹150 exists in the Mumbai and Hyderabad catalogues (20, 34). The app asks for another choice instead of fabricating availability or silently swapping dishes. The earlier selector could return an unrelated dish for these requests. The full per-entry report is generated as `backend/eval-results.json`; it is ignored by Git to avoid committing evaluation users' traces.
+The sample requests used the validated catalogue path, so they made zero model calls. This is not a price estimate for open-ended Bedrock conversations. Six failed entries ask for unavailable combinations: paneer biryani is absent from Pune (5); the named Spice House 7 is absent from the dataset (6); chicken biryani is absent from the Delhi and Pune catalogues (15, 29); and no dessert priced below ₹150 exists in the Mumbai and Hyderabad catalogues (20, 34). The large paneer-biryani request mentions the extra confirmation but remains a task failure because no cart was built. The app asks for another choice instead of fabricating availability or silently swapping dishes. The earlier selector could return an unrelated dish for these requests. The full per-entry report is generated as `backend/eval-results.json`; it is ignored by Git to avoid committing evaluation users' traces.
 
 Genie now parses common requests into a typed catalogue request, filters every candidate by category, dish words, city, diet, allergens, budget, spice, and ETA, and ranks only verified matches. Browse turns show up to three cards; order turns add the selected item through the same tool service used by MCP and show the server-generated preview. Recent recommendation IDs and facts live in the user-scoped chat session for follow-up comparisons. Bedrock receives read-only tools for open-ended conversation and cannot edit the cart or place an order. If Bedrock is unavailable, the validated catalogue and checkout flow still works.
+
+## AI usage log
+
+| Use | System | Role and boundary |
+|---|---|---|
+| Runtime open-ended chat | Amazon Bedrock Nova 2 Lite | Generates conversational replies and may call read-only tools. Application code validates catalogue matches and owns every cart edit and order confirmation. Requires backend Bedrock credentials. |
+| Runtime speech input | Groq Whisper | Transcribes microphone audio sent through the authenticated backend endpoint. Requires `GROQ_API_KEY`; audio is not retained by the app after the request. |
+| Runtime speech output | Browser speech synthesis | Reads chat replies only when the user selects Listen or enables Auto voice. This is browser functionality, not a server-side generative model. |
+
+The supplied restaurant and dish dataset is the source for menu facts. No AI-generated dish, price, allergen, restaurant, or ETA is accepted as catalogue truth. The 40-sample evaluation recorded zero Bedrock model turns, so its model cost was zero; open-ended chat and transcription can incur provider charges. Add any other development AI tools used outside this repository to this log before submission.
 
 ## Tests
 

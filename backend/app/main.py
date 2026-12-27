@@ -52,6 +52,7 @@ from app.schemas import (
 )
 from app.security import create_access_token, decode_access_token, hash_password, verify_password
 from app.seed import seed_database
+from app.demo_accounts import seed_demo_accounts
 from app.schema_migrations import migrate_catalogue_schema
 
 MAX_TRANSCRIPTION_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -77,6 +78,8 @@ async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         seed_database(db)
+        if settings.demo_accounts_enabled:
+            seed_demo_accounts(db)
     async with mcp.session_manager.run():
         yield
 

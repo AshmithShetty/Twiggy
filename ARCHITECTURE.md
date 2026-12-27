@@ -112,7 +112,137 @@ This is dataset-level ingredient filtering, not a medical guarantee. The UI pres
 
 ## Data and persistence
 
-SQLAlchemy models persist accounts, catalog, carts, confirmations, orders, status events, chats, and group orders. On first startup, the app verifies dataset counts and imports the provided 120 restaurants and 3,000 dishes while preserving IDs. An idempotent startup migration adds catalogue category and tags to existing installations before the seed backfill. Future schema changes should use versioned Alembic migrations.
+SQLAlchemy models persist accounts, catalog, carts, confirmations, orders, status events, chats, and group orders. On first startup, the app verifies dataset counts and imports the provided 120 restaurants and 3,000 dishes while preserving IDs. An idempotent startup migration adds catalogue category and tags to existing installations before the seed backfill. The startup demo seeder creates three public users when enabled and restores their listed profiles on later starts while preserving their IDs and order history. It rejects a demo email already owned by a non-demo user. Future schema changes should use versioned Alembic migrations.
+
+```mermaid
+erDiagram
+    USER ||--o| CART : owns
+    USER ||--o{ ORDER : places
+    USER ||--o{ CONFIRMATION : previews
+    USER ||--o{ CHAT_SESSION : starts
+    USER ||--o{ GROUP_ORDER : creates
+    RESTAURANT ||--o{ DISH : offers
+    RESTAURANT ||--o{ CART : selected_for
+    RESTAURANT ||--o{ ORDER : fulfills
+    CART ||--o{ CART_ITEM : contains
+    CART ||--o{ CONFIRMATION : previews
+    DISH ||--o{ CART_ITEM : selected_as
+    DISH ||--o{ ORDER_ITEM : ordered_as
+    DISH ||--o{ GROUP_ORDER_ITEM : shared_as
+    ORDER ||--|{ ORDER_ITEM : contains
+    ORDER ||--o{ ORDER_STATUS_EVENT : records
+    GROUP_ORDER ||--o{ GROUP_ORDER_ITEM : contains
+
+    USER {
+        string id PK
+        string email UK
+        string password_hash
+        string city
+        string diet
+        json allergens
+        int budget
+        string address
+        float latitude
+        float longitude
+    }
+    RESTAURANT {
+        string id PK
+        string city
+        string cuisine
+        bool is_open
+        float latitude
+        float longitude
+    }
+    DISH {
+        string id PK
+        string restaurant_id FK
+        string veg_type
+        bool jain_friendly
+        json allergens
+        int price
+        int prep_minutes
+        string category
+        json search_tags
+    }
+    CART {
+        string id PK
+        string user_id FK
+        string restaurant_id FK
+        int revision
+        int max_total
+    }
+    CART_ITEM {
+        string id PK
+        string cart_id FK
+        string dish_id FK
+        int quantity
+    }
+    CONFIRMATION {
+        string id PK
+        string user_id FK
+        string cart_id FK
+        int cart_revision
+        string cart_digest
+        datetime expires_at
+        datetime used_at
+    }
+    ORDER {
+        string id PK
+        string user_id FK
+        string restaurant_id FK
+        string status
+        int total
+        string delivery_address
+    }
+    ORDER_ITEM {
+        string id PK
+        string order_id FK
+        string dish_id FK
+        string dish_name
+        int quantity
+        int unit_price
+    }
+    ORDER_STATUS_EVENT {
+        string id PK
+        string order_id FK
+        string status
+        datetime created_at
+    }
+    CHAT_SESSION {
+        string id PK
+        string user_id FK
+        json messages
+        json state
+    }
+    GROUP_ORDER {
+        string id PK
+        string owner_id FK
+        string token UK
+        string status
+        datetime expires_at
+    }
+    GROUP_ORDER_ITEM {
+        string id PK
+        string group_id FK
+        string dish_id FK
+        string participant_name
+        int quantity
+    }
+```
+
+Each authenticated cart has exactly one owner and at most one active cart row per user. Cart items must come from its selected restaurant. Orders keep the purchased name and unit price as snapshots, so later menu changes do not rewrite order history. Confirmations bind the user, cart revision, digest, expiry, and one-time use state. Group links have separate expiring tokens; they do not grant access to the owner's account.
+
+## Design trade-offs
+
+| Decision | Benefit | Cost or limit |
+|---|---|---|
+| Validated catalogue matcher for food requests; Bedrock for open conversation | Dish, price, ETA, and allergen claims come from tool results; the model cannot mutate orders | The name-based taxonomy does not understand every food phrase. An unknown or unavailable exact request requires clarification or a no-match reply. |
+| One restaurant per cart | Simple, auditable checkout and ETA | Dishes from different restaurants require separate orders. |
+| Route Matrix with a straight-line fallback | Road metrics when the AWS key works; ordering still works during a routing outage | The fallback ETA is approximate, and route-matrix calls are billed per pair. |
+| Timestamp-driven order simulator | Works after Render sleeps without a permanent worker | Statuses are simulated and may advance when the order is next read. |
+| Bounded chat history and saved verified cards | Follow-ups and conversation resume without an external memory service | Older turns fall out of the active context; cards must be rechecked against current profile and menu state before cart changes. |
+| Three permanent public demo accounts plus disposable signup | Judges can sign in immediately with different food profiles | Each public login has shared mutable state. The README also gives an isolated signup path for independent tests. |
+| Idempotent startup migration for catalogue fields | Existing Neon and SQLite installations can accept the new taxonomy without manual SQL | This is narrow and should become versioned Alembic migrations as the schema grows. |
 
 ## Streaming and free hosting behavior
 
@@ -124,5 +254,5 @@ Genie uses Bedrock's `ConverseStream` API with Nova 2 Lite for open-ended reques
 
 ## Evaluation limits
 
-The sample-intent runner exercises 40 entries, including follow-up confirmation turns, and checks selected dishes against raw dataset records. The sample contains 13 distinct request texts. Its measured model cost is zero because those entries follow the code-based ordering path; it does not measure open-ended model quality. A menu absence is recorded as a task failure, never replaced with a fabricated item. Current local results and five failure IDs are in `README.md`.
+The sample-intent runner exercises 40 entries, including follow-up confirmation turns, and checks selected dishes against raw dataset records. The sample contains 13 distinct request texts. Its measured model cost is zero because those entries follow the code-based ordering path; it does not measure open-ended model quality. A menu absence is recorded as a task failure, never replaced with a fabricated item. Current local results and six failure IDs are in `README.md`.
 

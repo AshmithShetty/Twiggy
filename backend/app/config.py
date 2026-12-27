@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     mcp_allowed_hosts: str = "localhost:*,127.0.0.1:*,[::1]:*"
     mcp_allowed_origins: str = "http://localhost:5173"
     eval_token_enabled: bool = True
+    demo_accounts_enabled: bool = True
     weather_api_url: str = "https://api.open-meteo.com/v1/forecast"
     dataset_dir: str = "1797832421911-twiggy_genie_v1/twiggy_genie_v1"
     token_expiry_minutes: int = 60 * 24 * 7
