@@ -2,7 +2,7 @@ import asyncio
 import json
 
 from app import agent
-from app.models import User
+from app.models import ChatSession, User
 from app import main
 from app.schemas import PlaceOrderInput
 from app.request_constraints import apply_chat_constraints, constraints_from_message
@@ -148,11 +148,87 @@ def test_final_bedrock_stream_uses_text_only_history_after_tools(monkeypatch, db
         deltas.append(text)
 
     result = asyncio.run(agent.respond_to_chat(
-        db, customer, message="Find a dosa", session_id=None, on_delta=capture,
+        db, customer, message="Is there a dosa available?", session_id=None, on_delta=capture,
     ))
     assert result["reply"] == "Vegetable Dosa is available."
     assert deltas == [result["reply"]]
     assert calls == 2
+
+
+def test_recommendation_cards_and_reply_cannot_disagree(db):
+    customer = db.get(User, "user-1")
+    search = commerce.search_catalog(db, customer, query="dosa", limit=3)
+    menu = commerce.get_menu(db, customer, "R001")
+    cards = agent._recommendation_cards([
+        {"name": "search_restaurants", "result": search},
+        {"name": "get_menu", "result": menu},
+    ], customer)
+    assert cards[0]["id"] == "D0001"
+    assert agent._is_recommendation_request("Chinese")
+    assert "matching dishes" in agent._recommendation_reply(cards)
+
+
+def test_catalog_recommendation_uses_card_facts_instead_of_model_list(monkeypatch, db):
+    customer = db.get(User, "user-1")
+    calls = 0
+    emitted: list[str] = []
+
+    async def fake_converse(messages, system, tools):
+        nonlocal calls
+        calls += 1
+        content = ([{"toolUse": {"toolUseId": "search-1", "name": "search_restaurants", "input": {"query": "dosa", "limit": 3}}}]
+                   if calls == 1 else [{"text": "Egg Fried Rice is my top recommendation."}])
+        return agent.bedrock_chat.NovaResponse(
+            {"role": "assistant", "content": content}, {"input_tokens": 10, "output_tokens": 5},
+        )
+
+    async def capture(text: str) -> None:
+        emitted.append(text)
+
+    monkeypatch.setattr(agent.settings, "aws_bearer_token_bedrock", "test-key")
+    monkeypatch.setattr(agent.bedrock_chat, "converse", fake_converse)
+    result = asyncio.run(agent.respond_to_chat(
+        db, customer, message="Find a vegetarian dosa", session_id=None, on_delta=capture,
+    ))
+    assert result["recommendations"][0]["id"] == "D0001"
+    assert "Egg Fried Rice" not in result["reply"]
+    assert "matching dishes" in result["reply"]
+    assert emitted == []
+
+
+def test_named_multi_item_follow_up_uses_displayed_cards_and_budget(db):
+    customer = db.get(User, "user-1")
+    customer.budget = 1000
+    db.add_all([
+        Dish(id="D0462", restaurant_id="R001", name="Chilli Paneer (Regular)", veg_type="veg", jain_friendly=False, spice_level=4, allergens=["dairy"], price=343, prep_minutes=20, rating=4.1),
+        Dish(id="D0466", restaurant_id="R001", name="Chilli Paneer (Combo)", veg_type="veg", jain_friendly=False, spice_level=4, allergens=["dairy"], price=343, prep_minutes=20, rating=4.2),
+    ])
+    cards = [{"id": "D0466", "name": "Chilli Paneer (Combo)"}, {"id": "D0462", "name": "Chilli Paneer (Regular)"}]
+    chat = ChatSession(user_id=customer.id, state={"max_total": 600}, messages=[
+        {"role": "user", "content": "Chinese food under Rs 600"},
+        {"role": "assistant", "content": "Here are the menu cards.", "recommendations": cards},
+    ])
+    db.add(chat)
+    db.commit()
+
+    ordinal = agent._named_cart_addition(
+        db, customer, "Add the second one to my cart", chat.messages,
+        commerce.cart_payload(db, customer), 600,
+    )
+    assert ordinal is not None and ordinal[0][0][0].id == "D0462"
+
+    requested = "Add chili paneer combo and chili paneer regular to my cart."
+    over_budget = asyncio.run(agent.respond_to_chat(db, customer, message=requested, session_id=chat.id))
+    assert over_budget["cart"]["items"] == []
+    assert "686" in over_budget["reply"] and "600" in over_budget["reply"]
+    assert "couldn't find" not in over_budget["reply"].casefold()
+
+    chat.state = {"max_total": 700}
+    db.commit()
+    added = asyncio.run(agent.respond_to_chat(db, customer, message=requested, session_id=chat.id))
+    assert {item["dish_id"] for item in added["cart"]["items"]} == {"D0462", "D0466"}
+    assert added["cart"]["subtotal"] == 686
+    assert [call["name"] for call in added["tool_calls"]] == ["add_to_cart", "add_to_cart", "preview_order"]
 
 
 def test_chat_stated_allergens_and_diet_restrict_commerce(db):

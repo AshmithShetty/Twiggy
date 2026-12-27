@@ -235,9 +235,7 @@ def _choices_for_question(answer: str) -> list[str]:
 
 def _recommendation_cards(trace: list[dict[str, Any]], user: User, max_total: int | None = None) -> list[dict[str, Any]]:
     price_limit = min(user.budget, max_total) if max_total is not None else user.budget
-    for call in reversed(trace):
-        if call.get("name") not in {"search_restaurants", "get_menu"}:
-            continue
+    for call in [*reversed([item for item in trace if item.get("name") == "search_restaurants"]), *reversed([item for item in trace if item.get("name") == "get_menu"])]:
         result = call.get("result", {})
         if not isinstance(result, dict):
             continue
@@ -256,6 +254,107 @@ def _recommendation_cards(trace: list[dict[str, Any]], user: User, max_total: in
         if cards:
             return cards
     return []
+
+
+def _recommendation_reply(cards: list[dict[str, Any]]) -> str:
+    return "I found these matching dishes in the menu. You can compare the cards below. Which would you like to add?"
+
+
+def _is_recommendation_request(message: str) -> bool:
+    normalized = message.casefold().strip(" .!?")
+    return bool(re.search(r"\b(?:recommend|suggest|show|find|options|choose)\b", normalized)) or normalized in {
+        "chinese", "south indian", "north indian", "healthy", "desserts",
+    }
+
+
+def _normalized_dish_name(value: str) -> str:
+    words = re.findall(r"[a-z0-9]+", value.casefold())
+    return " ".join("chili" if word in {"chilli", "chili"} else word for word in words)
+
+
+def _named_cart_addition(
+    db: Session,
+    user: User,
+    message: str,
+    messages: list[dict[str, Any]],
+    cart: dict[str, Any],
+    max_total: int | None,
+) -> tuple[list[tuple[Dish, int]], str | None] | None:
+    match = re.match(r"^\s*(?:please\s+)?(?:add|put)\s+(.+)$", message, re.IGNORECASE)
+    if match is None:
+        return None
+    request = re.sub(r"\s+(?:to|in)\s+(?:my|the)\s+cart\s*$", "", match.group(1).strip(" .!?"), flags=re.IGNORECASE)
+    phrases = [part.strip() for part in re.split(r"\s+and\s+|\s*,\s*", request, flags=re.IGNORECASE) if part.strip()]
+    if not phrases:
+        return [], "Which exact dish would you like me to add?"
+
+    rows = list(db.execute(select(Dish, Restaurant).join(Restaurant, Restaurant.id == Dish.restaurant_id).where(Restaurant.city == user.city)))
+    by_name: dict[str, list[tuple[Dish, Restaurant]]] = {}
+    for dish, restaurant in rows:
+        by_name.setdefault(_normalized_dish_name(dish.name), []).append((dish, restaurant))
+    preferred_ids: list[str] = []
+    for previous in reversed(messages):
+        if previous.get("role") == "assistant" and previous.get("recommendations"):
+            preferred_ids = [card["id"] for card in previous["recommendations"] if isinstance(card, dict) and "id" in card]
+            break
+    preferred_rows = [next(((dish, restaurant) for dish, restaurant in rows if dish.id == dish_id), None) for dish_id in preferred_ids]
+
+    groups: list[tuple[list[tuple[Dish, Restaurant]], int]] = []
+    for phrase in phrases:
+        quantity = 1
+        quantity_match = re.match(r"^(\d{1,2}|one|two|three)\s+(.+)$", phrase, re.IGNORECASE)
+        if quantity_match:
+            token = quantity_match.group(1).casefold()
+            quantity = {"one": 1, "two": 2, "three": 3}.get(token, int(token) if token.isdigit() else 1)
+            phrase = quantity_match.group(2)
+        if quantity < 1 or quantity > 30:
+            return [], "Please choose a quantity between 1 and 30."
+        normalized = _normalized_dish_name(re.sub(r"^(?:the|a|an)\s+", "", phrase, flags=re.IGNORECASE))
+        candidates = by_name.get(normalized, [])
+        ordinal = {"first": 0, "first one": 0, "second": 1, "second one": 1, "third": 2, "third one": 2}.get(normalized)
+        if not candidates and ordinal is not None and ordinal < len(preferred_rows) and preferred_rows[ordinal] is not None:
+            candidates = [preferred_rows[ordinal]]
+        if not candidates and normalized in {"combo", "regular", "large", "special"}:
+            candidates = [row for row in preferred_rows if row is not None and normalized in _normalized_dish_name(row[0].name).split()]
+        if not candidates:
+            return [], f"I couldn't find {phrase.strip()} in the current menu. Which exact dish did you mean?"
+        groups.append((candidates, quantity))
+
+    common_restaurants = set.intersection(*(set(restaurant.id for _, restaurant in candidates) for candidates, _ in groups))
+    if cart.get("restaurant_id"):
+        common_restaurants &= {cart["restaurant_id"]}
+    if not common_restaurants:
+        return [], "These dishes are not available together from your current cart's restaurant. Which restaurant would you like to order from?"
+
+    restaurants_by_dish = {dish.id: restaurant.id for dish, restaurant in rows}
+    preferred_restaurants = [restaurants_by_dish[item] for item in preferred_ids if item in restaurants_by_dish]
+    restaurant_id = next((item for item in preferred_restaurants if item in common_restaurants), None)
+    if restaurant_id is None and len(common_restaurants) == 1:
+        restaurant_id = next(iter(common_restaurants))
+    if restaurant_id is None:
+        return [], "I found these dishes at more than one restaurant. Which restaurant should I use?"
+
+    chosen: list[tuple[Dish, int]] = []
+    for candidates, quantity in groups:
+        available = [dish for dish, restaurant in candidates if restaurant.id == restaurant_id]
+        preferred = next((dish for dish in available if dish.id in preferred_ids), None)
+        if len(available) > 1 and preferred is None:
+            return [], "I found multiple matching menu items. Which exact one would you like?"
+        chosen.append((preferred or available[0], quantity))
+    restaurant = db.get(Restaurant, restaurant_id)
+    if restaurant is None or not restaurant.is_open:
+        return [], "That restaurant is closed right now. Which open restaurant would you like instead?"
+    for dish, _ in chosen:
+        allowed, reason = dish_eligibility(dish, user)
+        if not allowed:
+            return [], f"I can't add {dish.name}: {reason} Which safe dish would you like instead?"
+    limits = [value for value in (max_total, cart.get("max_total")) if value is not None]
+    requested_total = sum(dish.price * quantity for dish, quantity in chosen)
+    proposed_total = cart["subtotal"] + requested_total
+    if limits and proposed_total > min(limits):
+        limit = min(limits)
+        return [], f"Those dishes would bring your cart to â‚¹{proposed_total}, above your â‚¹{limit} limit. Which item should I leave out?"
+    return chosen, None
 
 
 def _history_trace(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -551,6 +650,10 @@ async def respond_to_chat(
             streamed_text = False
         choices = _choices_for_question(answer)
         recommendations = _recommendation_cards(trace, effective_user, state.get("max_total"))
+        if recommendations and _is_recommendation_request(message) and not cart_mutated and preview_result is None:
+            answer = _recommendation_reply(recommendations)
+            choices = _choices_for_question(answer)
+            streamed_text = False
         messages.append({"role": "assistant", "content": answer, "choices": choices, "recommendations": recommendations, "tool_calls": _history_trace(trace)})
         chat.messages = messages[-40:]
         db.commit()
@@ -708,6 +811,22 @@ async def respond_to_chat(
         cart_mutated = True
         return await finish("")
 
+    named_addition = _named_cart_addition(db, effective_user, message, messages, current_cart, state.get("max_total"))
+    if named_addition is not None:
+        selected, refusal = named_addition
+        if refusal is not None:
+            return await finish(refusal)
+        for dish, quantity in selected:
+            if on_stage is not None:
+                await on_stage("Checking allergens and diet")
+            args = {"dish_id": dish.id, "quantity": quantity, "max_total": state.get("max_total")}
+            updated = _safe_tool_call(db, effective_user, chat, "add_to_cart", args)
+            trace.append({"name": "add_to_cart", "arguments": args, "result": updated})
+            if on_tool_call is not None:
+                await on_tool_call(trace[-1])
+            cart_mutated = True
+        return await finish("")
+
     if not current_cart["items"] and _wants_cart(message):
         return await finish("")
 
@@ -745,7 +864,7 @@ async def respond_to_chat(
                 reply_parts.append(assistant_content)
             if not assistant_tool_calls:
                 answer = "".join(reply_parts).strip() or "I couldn't complete that. Please rephrase your request."
-                if on_delta is not None and not cart_mutated and preview_result is None and not _wants_cart(message):
+                if on_delta is not None and not cart_mutated and preview_result is None and not _wants_cart(message) and not (_is_recommendation_request(message) and any(call["name"] in {"search_restaurants", "get_menu"} for call in trace)):
                     if on_stage is not None:
                         await on_stage("Writing reply")
                     final_system = [*system, {"text": "Write the final user-facing reply using only validated tool results. You cannot call tools in this response. Never claim an order was placed unless a place_order result was returned. Ask at most one question."}]
