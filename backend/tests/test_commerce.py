@@ -2,7 +2,7 @@ import pytest
 from fastapi import HTTPException
 
 from app import commerce
-from app.models import Confirmation, Order, OrderStatusEvent, Restaurant, User
+from app.models import Confirmation, Dish, Order, OrderStatusEvent, Restaurant, User
 from sqlalchemy import select
 from app.tool_service import execute_tool
 from app.rules import restricted_allergens
@@ -48,6 +48,21 @@ def test_cart_blocks_diet_and_allergen_conflicts(db):
 
     cart = commerce.add_to_cart(db, vegetarian, "D0001")
     assert cart["subtotal"] == 250
+
+
+def test_search_understands_meal_spice_and_egg_free_terms(db):
+    customer = user(db, "user-2")
+    db.add(Dish(id="D0006", restaurant_id="R001", name="Rasmalai", veg_type="veg", jain_friendly=True, spice_level=0, allergens=["dairy"], price=124, prep_minutes=10, rating=5.0))
+    db.commit()
+    assert commerce.search_catalog(db, customer, query="dinner")["dishes"]
+    assert "D0006" not in {dish["id"] for dish in commerce.search_catalog(db, customer, query="dinner")["dishes"]}
+    spicy = commerce.search_catalog(db, customer, query="spicy rice")
+    assert [dish["id"] for dish in spicy["dishes"]] == ["D0003"]
+    mild = commerce.search_catalog(db, customer, query="mild rice")
+    assert [dish["id"] for dish in mild["dishes"]] == ["D0002"]
+    egg_free = commerce.search_catalog(db, customer, query="egg-free rice")
+    assert "D0002" not in {dish["id"] for dish in egg_free["dishes"]}
+    assert "D0003" in {dish["id"] for dish in egg_free["dishes"]}
 
 
 def test_generic_nut_allergy_blocks_peanuts_and_tree_nuts(db):

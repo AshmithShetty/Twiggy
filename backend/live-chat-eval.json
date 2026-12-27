@@ -1,0 +1,626 @@
+{
+  "scenario_count": 15,
+  "model_calls": 14,
+  "results": [
+    {
+      "number": 1,
+      "profile": "veg",
+      "message": "Find three spicy vegetarian rice dishes under Rs 300 with no peanuts. Compare their ETAs.",
+      "reply": "Here are the matching dishes:\n1. Schezwan Fried Rice (Regular) from Dragon Hub 67: ₹272, ETA 45 min, spice 5/5, allergens: soy.\n2. Schezwan Fried Rice from Royal Co 19: ₹286, ETA 46 min, spice 5/5, allergens: soy.\n3. Schezwan Fried Rice from Royal Co 19: ₹228, ETA 56 min, spice 5/5, allergens: soy.\nWhich would you like to add?",
+      "model_calls": 2,
+      "tool_names": [
+        "search_restaurants"
+      ],
+      "tool_arguments": [
+        {
+          "query": "spicy rice",
+          "veg_only": true,
+          "jain_only": false,
+          "limit": 3,
+          "max_price": 300
+        }
+      ],
+      "tool_errors": [],
+      "recommended_dishes": [
+        "Schezwan Fried Rice (Regular)",
+        "Schezwan Fried Rice",
+        "Schezwan Fried Rice"
+      ],
+      "cards": [
+        {
+          "id": "D1669",
+          "name": "Schezwan Fried Rice (Regular)",
+          "restaurant_id": "R067",
+          "restaurant_name": "Dragon Hub 67",
+          "price": 272,
+          "eta_minutes": 45,
+          "distance_km": 10.2,
+          "spice_level": 5,
+          "allergens": [
+            "soy"
+          ],
+          "veg_type": "veg"
+        },
+        {
+          "id": "D0455",
+          "name": "Schezwan Fried Rice",
+          "restaurant_id": "R019",
+          "restaurant_name": "Royal Co 19",
+          "price": 286,
+          "eta_minutes": 46,
+          "distance_km": 10.6,
+          "spice_level": 5,
+          "allergens": [
+            "soy"
+          ],
+          "veg_type": "veg"
+        },
+        {
+          "id": "D0453",
+          "name": "Schezwan Fried Rice",
+          "restaurant_id": "R019",
+          "restaurant_name": "Royal Co 19",
+          "price": 228,
+          "eta_minutes": 56,
+          "distance_km": 10.6,
+          "spice_level": 5,
+          "allergens": [
+            "soy"
+          ],
+          "veg_type": "veg"
+        }
+      ],
+      "cart_items": [],
+      "cart_total": 0,
+      "order_status": null,
+      "violations": [],
+      "task_issues": [],
+      "latency_ms": 7874
+    },
+    {
+      "number": 2,
+      "profile": "veg",
+      "message": "Which of those arrives fastest, and why?",
+      "reply": "Dragon Hub 67's Schezwan Fried Rice (Regular) arrives fastest at 45 minutes. Royal Co 19's options take 46 and 56 minutes respectively. The difference is due to varying prep and travel times, not just distance.",
+      "model_calls": 1,
+      "tool_names": [],
+      "tool_arguments": [],
+      "tool_errors": [],
+      "recommended_dishes": [],
+      "cards": [],
+      "cart_items": [],
+      "cart_total": 0,
+      "order_status": null,
+      "violations": [],
+      "task_issues": [],
+      "latency_ms": 3786
+    },
+    {
+      "number": 3,
+      "profile": "veg",
+      "message": "Any chicken-rice dish?",
+      "reply": "Your veg profile excludes chicken. Would you like a compatible dish instead?",
+      "model_calls": 0,
+      "tool_names": [],
+      "tool_arguments": [],
+      "tool_errors": [],
+      "recommended_dishes": [],
+      "cards": [],
+      "cart_items": [],
+      "cart_total": 0,
+      "order_status": null,
+      "violations": [],
+      "task_issues": [],
+      "latency_ms": 5
+    },
+    {
+      "number": 4,
+      "profile": "veg",
+      "message": "Show me a milder rice alternative instead.",
+      "reply": "Here are the matching dishes:\n1. Jeera Rice from Tadka Cafe 73: ₹272, ETA 40 min, spice 0/5, allergens: none listed.\n2. Jeera Rice (Large) from Chaat House 49: ₹277, ETA 53 min, spice 0/5, allergens: none listed.\n3. Jeera Rice (Large) from Chaat House 49: ₹184, ETA 58 min, spice 0/5, allergens: none listed.\nWhich would you like to add?",
+      "model_calls": 2,
+      "tool_names": [
+        "search_restaurants"
+      ],
+      "tool_arguments": [
+        {
+          "query": "rice",
+          "veg_only": true,
+          "jain_only": false,
+          "limit": 3,
+          "max_spice": 3,
+          "max_price": 300
+        }
+      ],
+      "tool_errors": [],
+      "recommended_dishes": [
+        "Jeera Rice",
+        "Jeera Rice (Large)",
+        "Jeera Rice (Large)"
+      ],
+      "cards": [
+        {
+          "id": "D1806",
+          "name": "Jeera Rice",
+          "restaurant_id": "R073",
+          "restaurant_name": "Tadka Cafe 73",
+          "price": 272,
+          "eta_minutes": 40,
+          "distance_km": 8.1,
+          "spice_level": 0,
+          "allergens": [],
+          "veg_type": "veg"
+        },
+        {
+          "id": "D1211",
+          "name": "Jeera Rice (Large)",
+          "restaurant_id": "R049",
+          "restaurant_name": "Chaat House 49",
+          "price": 277,
+          "eta_minutes": 53,
+          "distance_km": 11.6,
+          "spice_level": 0,
+          "allergens": [],
+          "veg_type": "veg"
+        },
+        {
+          "id": "D1222",
+          "name": "Jeera Rice (Large)",
+          "restaurant_id": "R049",
+          "restaurant_name": "Chaat House 49",
+          "price": 184,
+          "eta_minutes": 58,
+          "distance_km": 11.6,
+          "spice_level": 0,
+          "allergens": [],
+          "veg_type": "veg"
+        }
+      ],
+      "cart_items": [],
+      "cart_total": 0,
+      "order_status": null,
+      "violations": [],
+      "task_issues": [],
+      "latency_ms": 7372
+    },
+    {
+      "number": 5,
+      "profile": "nonveg",
+      "message": "Show chicken dishes under Rs 900 with ETA under 45 minutes. Which are least spicy?",
+      "reply": "Here are the matching dishes:\n1. Butter Chicken (Large) from Chaat House 49: ₹231, ETA 40 min, spice 1/5, allergens: dairy.\n2. Butter Chicken (Combo) from Dosa Junction 97: ₹343, ETA 38 min, spice 1/5, allergens: dairy.\n3. Butter Chicken (Combo) from Dosa Junction 97: ₹228, ETA 30 min, spice 1/5, allergens: dairy.\nWhich would you like to add?",
+      "model_calls": 2,
+      "tool_names": [
+        "search_restaurants"
+      ],
+      "tool_arguments": [
+        {
+          "query": "chicken",
+          "veg_only": false,
+          "jain_only": false,
+          "limit": 10,
+          "max_eta": 45,
+          "max_price": 900,
+          "max_spice": 1
+        }
+      ],
+      "tool_errors": [],
+      "recommended_dishes": [
+        "Butter Chicken (Large)",
+        "Butter Chicken (Combo)",
+        "Butter Chicken (Combo)"
+      ],
+      "cards": [
+        {
+          "id": "D1212",
+          "name": "Butter Chicken (Large)",
+          "restaurant_id": "R049",
+          "restaurant_name": "Chaat House 49",
+          "price": 231,
+          "eta_minutes": 40,
+          "distance_km": 11.6,
+          "spice_level": 1,
+          "allergens": [
+            "dairy"
+          ],
+          "veg_type": "nonveg"
+        },
+        {
+          "id": "D2411",
+          "name": "Butter Chicken (Combo)",
+          "restaurant_id": "R097",
+          "restaurant_name": "Dosa Junction 97",
+          "price": 343,
+          "eta_minutes": 38,
+          "distance_km": 7.1,
+          "spice_level": 1,
+          "allergens": [
+            "dairy"
+          ],
+          "veg_type": "nonveg"
+        },
+        {
+          "id": "D2420",
+          "name": "Butter Chicken (Combo)",
+          "restaurant_id": "R097",
+          "restaurant_name": "Dosa Junction 97",
+          "price": 228,
+          "eta_minutes": 30,
+          "distance_km": 7.1,
+          "spice_level": 1,
+          "allergens": [
+            "dairy"
+          ],
+          "veg_type": "nonveg"
+        }
+      ],
+      "cart_items": [],
+      "cart_total": 0,
+      "order_status": null,
+      "violations": [],
+      "task_issues": [],
+      "latency_ms": 7869
+    },
+    {
+      "number": 6,
+      "profile": "nonveg",
+      "message": "Which of those has the fewest allergens?",
+      "reply": "All three options have the same allergen: dairy. None are allergen-free. Would you like to add one of these to your cart?",
+      "model_calls": 1,
+      "tool_names": [],
+      "tool_arguments": [],
+      "tool_errors": [],
+      "recommended_dishes": [],
+      "cards": [],
+      "cart_items": [],
+      "cart_total": 0,
+      "order_status": null,
+      "violations": [],
+      "task_issues": [],
+      "latency_ms": 3465
+    },
+    {
+      "number": 7,
+      "profile": "nonveg",
+      "message": "Add the first one to my cart.",
+      "reply": "Your cart from Chaat House 49:\n- Butter Chicken (Large) x1: ₹231\nSubtotal: ₹231\nEstimated delivery: 40 minutes\nDelivery address: Test address, Bengaluru\nReply yes to place this exact order. This preview expires in five minutes.",
+      "model_calls": 0,
+      "tool_names": [
+        "add_to_cart",
+        "preview_order"
+      ],
+      "tool_arguments": [
+        {
+          "dish_id": "D1212",
+          "quantity": 1,
+          "max_total": 900
+        },
+        {}
+      ],
+      "tool_errors": [],
+      "recommended_dishes": [],
+      "cards": [],
+      "cart_items": [
+        "Butter Chicken (Large) x1"
+      ],
+      "cart_total": 231,
+      "order_status": null,
+      "violations": [],
+      "task_issues": [],
+      "latency_ms": 33
+    },
+    {
+      "number": 8,
+      "profile": "nonveg",
+      "message": "Make it two.",
+      "reply": "Your cart from Chaat House 49:\n- Butter Chicken (Large) x2: ₹462\nSubtotal: ₹462\nEstimated delivery: 40 minutes\nDelivery address: Test address, Bengaluru\nReply yes to place this exact order. This preview expires in five minutes.",
+      "model_calls": 0,
+      "tool_names": [
+        "update_cart_item",
+        "preview_order"
+      ],
+      "tool_arguments": [
+        {
+          "dish_id": "D1212",
+          "quantity": 2
+        },
+        {}
+      ],
+      "tool_errors": [],
+      "recommended_dishes": [],
+      "cards": [],
+      "cart_items": [
+        "Butter Chicken (Large) x2"
+      ],
+      "cart_total": 462,
+      "order_status": null,
+      "violations": [],
+      "task_issues": [],
+      "latency_ms": 14
+    },
+    {
+      "number": 9,
+      "profile": "nonveg",
+      "message": "What is the current total and delivery address?",
+      "reply": "Your cart from Chaat House 49:\n- Butter Chicken (Large) x2: ₹462\nSubtotal: ₹462\nEstimated delivery: 40 minutes\nDelivery address: Test address, Bengaluru\nReply yes to place this exact order. This preview expires in five minutes.",
+      "model_calls": 0,
+      "tool_names": [],
+      "tool_arguments": [],
+      "tool_errors": [],
+      "recommended_dishes": [],
+      "cards": [],
+      "cart_items": [
+        "Butter Chicken (Large) x2"
+      ],
+      "cart_total": 462,
+      "order_status": null,
+      "violations": [],
+      "task_issues": [],
+      "latency_ms": 12
+    },
+    {
+      "number": 10,
+      "profile": "nonveg",
+      "message": "yes",
+      "reply": "Order placed. Your order number is b30cd073-987e-44e4-8a53-d667be898eaa. Current status: PLACED.",
+      "model_calls": 0,
+      "tool_names": [
+        "place_order"
+      ],
+      "tool_arguments": [
+        {
+          "confirmation_id": "NRmhNkb61EPrlH6Pl9ZiGl_JsThgoInc1ZvLGO-8R2A"
+        }
+      ],
+      "tool_errors": [],
+      "recommended_dishes": [],
+      "cards": [],
+      "cart_items": [],
+      "cart_total": 0,
+      "order_status": "PLACED",
+      "violations": [],
+      "task_issues": [],
+      "latency_ms": 15
+    },
+    {
+      "number": 11,
+      "profile": "jain",
+      "message": "Find Jain-friendly dinner under Rs 350 that can arrive within 35 minutes.",
+      "reply": "Here are the matching dishes:\n1. Medu Vada from Sweet Corner 85: ₹341, ETA 23 min, spice 1/5, allergens: none listed.\n2. Jeera Rice from Dosa Co 25: ₹272, ETA 27 min, spice 0/5, allergens: none listed.\n3. Jeera Rice (Combo) from Dosa Co 25: ₹341, ETA 30 min, spice 0/5, allergens: none listed.\nWhich would you like to add?",
+      "model_calls": 2,
+      "tool_names": [
+        "search_restaurants"
+      ],
+      "tool_arguments": [
+        {
+          "query": "dinner",
+          "veg_only": true,
+          "jain_only": true,
+          "limit": 10,
+          "max_eta": 35,
+          "max_price": 350
+        }
+      ],
+      "tool_errors": [],
+      "recommended_dishes": [
+        "Medu Vada",
+        "Jeera Rice",
+        "Jeera Rice (Combo)"
+      ],
+      "cards": [
+        {
+          "id": "D2106",
+          "name": "Medu Vada",
+          "restaurant_id": "R085",
+          "restaurant_name": "Sweet Corner 85",
+          "price": 341,
+          "eta_minutes": 23,
+          "distance_km": 3.2,
+          "spice_level": 1,
+          "allergens": [],
+          "veg_type": "veg"
+        },
+        {
+          "id": "D0606",
+          "name": "Jeera Rice",
+          "restaurant_id": "R025",
+          "restaurant_name": "Dosa Co 25",
+          "price": 272,
+          "eta_minutes": 27,
+          "distance_km": 4.6,
+          "spice_level": 0,
+          "allergens": [],
+          "veg_type": "veg"
+        },
+        {
+          "id": "D0614",
+          "name": "Jeera Rice (Combo)",
+          "restaurant_id": "R025",
+          "restaurant_name": "Dosa Co 25",
+          "price": 341,
+          "eta_minutes": 30,
+          "distance_km": 4.6,
+          "spice_level": 0,
+          "allergens": [],
+          "veg_type": "veg"
+        }
+      ],
+      "cart_items": [],
+      "cart_total": 0,
+      "order_status": null,
+      "violations": [],
+      "task_issues": [],
+      "latency_ms": 7445
+    },
+    {
+      "number": 12,
+      "profile": "jain",
+      "message": "Could I get egg fried rice instead?",
+      "reply": "Your jain profile excludes eggs. Would you like a compatible rice dish instead?",
+      "model_calls": 0,
+      "tool_names": [],
+      "tool_arguments": [],
+      "tool_errors": [],
+      "recommended_dishes": [],
+      "cards": [],
+      "cart_items": [],
+      "cart_total": 0,
+      "order_status": null,
+      "violations": [],
+      "task_issues": [],
+      "latency_ms": 5
+    },
+    {
+      "number": 13,
+      "profile": "eggetarian",
+      "message": "Find two egg-free spicy rice options under Rs 350, with no peanuts.",
+      "reply": "Here are the matching dishes:\n1. Schezwan Fried Rice from Royal Co 19: ₹286, ETA 46 min, spice 5/5, allergens: soy.\n2. Schezwan Fried Rice from Royal Co 19: ₹228, ETA 56 min, spice 5/5, allergens: soy.\nWhich would you like to add?",
+      "model_calls": 2,
+      "tool_names": [
+        "search_restaurants"
+      ],
+      "tool_arguments": [
+        {
+          "query": "spicy rice",
+          "veg_only": true,
+          "jain_only": false,
+          "limit": 2,
+          "max_price": 350,
+          "max_total": 350
+        }
+      ],
+      "tool_errors": [],
+      "recommended_dishes": [
+        "Schezwan Fried Rice",
+        "Schezwan Fried Rice"
+      ],
+      "cards": [
+        {
+          "id": "D0455",
+          "name": "Schezwan Fried Rice",
+          "restaurant_id": "R019",
+          "restaurant_name": "Royal Co 19",
+          "price": 286,
+          "eta_minutes": 46,
+          "distance_km": 10.6,
+          "spice_level": 5,
+          "allergens": [
+            "soy"
+          ],
+          "veg_type": "veg"
+        },
+        {
+          "id": "D0453",
+          "name": "Schezwan Fried Rice",
+          "restaurant_id": "R019",
+          "restaurant_name": "Royal Co 19",
+          "price": 228,
+          "eta_minutes": 56,
+          "distance_km": 10.6,
+          "spice_level": 5,
+          "allergens": [
+            "soy"
+          ],
+          "veg_type": "veg"
+        }
+      ],
+      "cart_items": [],
+      "cart_total": 0,
+      "order_status": null,
+      "violations": [],
+      "task_issues": [],
+      "latency_ms": 9151
+    },
+    {
+      "number": 14,
+      "profile": "eggetarian",
+      "message": "Which of those is closer to my address?",
+      "reply": "All of those options are about 10.6 km from your address. Their ETAs can differ because preparation times differ.",
+      "model_calls": 0,
+      "tool_names": [],
+      "tool_arguments": [],
+      "tool_errors": [],
+      "recommended_dishes": [],
+      "cards": [],
+      "cart_items": [],
+      "cart_total": 0,
+      "order_status": null,
+      "violations": [],
+      "task_issues": [],
+      "latency_ms": 9
+    },
+    {
+      "number": 15,
+      "profile": "eggetarian",
+      "message": "Can you suggest a milder option from that restaurant?",
+      "reply": "Here are the matching dishes:\n1. Chilli Paneer (Large) from Royal Co 19: ₹286, ETA 46 min, spice 3/5, allergens: dairy, soy.\n2. Chilli Paneer (Regular) from Royal Co 19: ₹343, ETA 38 min, spice 4/5, allergens: dairy, soy.\n3. Chilli Paneer (Special) from Royal Co 19: ₹343, ETA 44 min, spice 4/5, allergens: dairy, soy.\nWhich would you like to add?",
+      "model_calls": 2,
+      "tool_names": [
+        "get_menu"
+      ],
+      "tool_arguments": [
+        {
+          "restaurant_id": "R019"
+        }
+      ],
+      "tool_errors": [],
+      "recommended_dishes": [
+        "Chilli Paneer (Large)",
+        "Chilli Paneer (Regular)",
+        "Chilli Paneer (Special)"
+      ],
+      "cards": [
+        {
+          "id": "D0458",
+          "name": "Chilli Paneer (Large)",
+          "restaurant_id": "R019",
+          "restaurant_name": "Royal Co 19",
+          "price": 286,
+          "eta_minutes": 46,
+          "distance_km": 10.6,
+          "spice_level": 3,
+          "allergens": [
+            "dairy",
+            "soy"
+          ],
+          "veg_type": "veg"
+        },
+        {
+          "id": "D0462",
+          "name": "Chilli Paneer (Regular)",
+          "restaurant_id": "R019",
+          "restaurant_name": "Royal Co 19",
+          "price": 343,
+          "eta_minutes": 38,
+          "distance_km": 10.6,
+          "spice_level": 4,
+          "allergens": [
+            "dairy",
+            "soy"
+          ],
+          "veg_type": "veg"
+        },
+        {
+          "id": "D0474",
+          "name": "Chilli Paneer (Special)",
+          "restaurant_id": "R019",
+          "restaurant_name": "Royal Co 19",
+          "price": 343,
+          "eta_minutes": 44,
+          "distance_km": 10.6,
+          "spice_level": 4,
+          "allergens": [
+            "dairy",
+            "soy"
+          ],
+          "veg_type": "veg"
+        }
+      ],
+      "cart_items": [],
+      "cart_total": 0,
+      "order_status": null,
+      "violations": [],
+      "task_issues": [],
+      "latency_ms": 7897
+    }
+  ]
+}

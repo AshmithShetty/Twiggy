@@ -37,9 +37,11 @@ ORDER_STAGES = [
 ]
 SEARCH_STOP_WORDS = {
     "a", "an", "and", "any", "anything", "below", "can", "dish", "dishes", "food",
-    "for", "good", "in", "less", "me", "of", "option", "options", "please", "show",
-    "some", "something", "than", "the", "under", "want", "within",
+    "for", "free", "friendly", "good", "in", "less", "me", "of", "option", "options", "please", "show",
+    "some", "something", "than", "the", "under", "want", "within", "breakfast", "lunch", "dinner",
+    "meal", "spicy", "spice", "mild", "milder", "not", "without", "no",
 }
+DESSERT_DISH_PATTERN = re.compile(r"\b(?:brownie|custard|gulab\s+jamun|rasmalai|chikki|ice\s+cream|kheer)\b", re.IGNORECASE)
 
 
 def dish_dict(
@@ -102,6 +104,11 @@ def search_catalog(
     restaurants = list(db.scalars(select(Restaurant).where(Restaurant.city == user.city)))
     prime_road_metrics(user, restaurants)
     lowered_query = query.casefold().strip()
+    main_meal_query = bool(re.search(r"\b(?:lunch|dinner)\b", lowered_query))
+    spicy_query = bool(re.search(r"\bspicy\b", lowered_query)) and not bool(re.search(r"\b(?:less|not)\s+spicy\b", lowered_query))
+    mild_query = bool(re.search(r"\b(?:mild|milder|less\s+spicy|not\s+spicy)\b", lowered_query))
+    egg_exclusion_query = bool(re.search(r"\b(?:egg[ -]?free|no\s+egg|without\s+egg)\b", lowered_query))
+    egg_positive_query = bool(re.search(r"\begg\b", lowered_query)) and not egg_exclusion_query
     query_terms = [
         term
         for term in re.findall(r"[a-z0-9]+", lowered_query)
@@ -142,6 +149,8 @@ def search_catalog(
     for dish, restaurant in dish_rows:
         if restaurant.id not in eligible_restaurants:
             continue
+        if main_meal_query and ("dessert" in restaurant.cuisine.casefold() or DESSERT_DISH_PATTERN.search(dish.name)):
+            continue
         allowed, _ = dish_eligibility(dish, user)
         if not allowed or (veg_only and dish.veg_type != "veg") or (jain_only and not dish.jain_friendly):
             continue
@@ -151,13 +160,19 @@ def search_catalog(
             continue
         if max_spice is not None and dish.spice_level > max_spice:
             continue
+        if egg_exclusion_query and (dish.veg_type == "egg" or "egg" in effective_allergens(dish)):
+            continue
+        if spicy_query and dish.spice_level < 3:
+            continue
+        if mild_query and dish.spice_level > 2:
+            continue
         searchable_text = f"{dish.name} {restaurant.name} {restaurant.cuisine}".casefold()
         if any(
             term not in searchable_text and not (term == "egg" and dish.veg_type == "egg")
             for term in query_terms
         ):
             continue
-        if re.search(r"\begg\b", lowered_query) and dish.veg_type != "egg" and "egg" not in searchable_text:
+        if egg_positive_query and dish.veg_type != "egg" and "egg" not in searchable_text:
             continue
         eta = estimated_eta(user, restaurant, dish.prep_minutes)
         if max_eta is not None and eta > max_eta:

@@ -42,6 +42,20 @@ def test_recommendation_cards_use_safe_catalog_results(db):
     assert all(card["restaurant_name"] and card["eta_minutes"] >= 0 for card in cards)
 
 
+def test_spice_request_filters_cards_even_if_model_search_is_too_broad(db):
+    customer = db.get(User, "user-2")
+    result = commerce.search_catalog(db, customer, query="rice", limit=10)
+    trace = [{"name": "search_restaurants", "result": result}]
+    spicy = agent._recommendation_cards(trace, customer, message="Find spicy rice")
+    milder = agent._recommendation_cards(
+        trace, customer, message="Suggest a milder rice",
+        prior_cards=[{"spice_level": 3}],
+    )
+    assert spicy and all(card["spice_level"] >= 3 for card in spicy)
+    assert milder and all(card["spice_level"] < 3 for card in milder)
+    assert len(agent._recommendation_cards(trace, customer, message="Find two egg-free rice options")) == 2
+
+
 def test_sidebar_confirmation_uses_same_chat_preview(db):
     customer = db.get(User, "user-2")
     response = asyncio.run(agent.respond_to_chat(
@@ -293,6 +307,120 @@ def test_chat_only_allergy_blocks_requested_dish_without_model(db):
     ))
     assert result["cart"]["items"] == []
     assert "can't safely add" in result["reply"]
+
+
+def test_chicken_rice_availability_question_respects_eggetarian_profile(db):
+    customer = db.get(User, "user-2")
+    customer.diet = "eggetarian"
+    db.add(Dish(id="D0006", restaurant_id="R001", name="Rasmalai", veg_type="veg", jain_friendly=True, spice_level=1, allergens=["dairy"], price=124, prep_minutes=10, rating=5.0))
+    db.commit()
+
+    result = asyncio.run(agent.respond_to_chat(db, customer, message="any chicken - rice dish?", session_id=None))
+
+    assert result["cart"]["items"] == []
+    assert result["tool_calls"] == []
+    assert "eggetarian" in result["reply"]
+    assert "chicken" in result["reply"]
+
+
+def test_chicken_rice_availability_shows_matching_card_without_cart_edit(db):
+    customer = db.get(User, "user-2")
+    db.add(Dish(id="D0006", restaurant_id="R001", name="Chicken Fried Rice", veg_type="nonveg", jain_friendly=False, spice_level=3, allergens=[], price=320, prep_minutes=12, rating=4.8))
+    db.commit()
+
+    result = asyncio.run(agent.respond_to_chat(db, customer, message="any chicken - rice dish?", session_id=None))
+
+    assert result["cart"]["items"] == []
+    assert [call["name"] for call in result["tool_calls"]] == ["search_restaurants"]
+    assert [card["name"] for card in result["recommendations"]] == ["Chicken Fried Rice"]
+
+
+def test_chicken_rice_availability_does_not_offer_unrelated_rice(db):
+    customer = db.get(User, "user-2")
+
+    result = asyncio.run(agent.respond_to_chat(db, customer, message="any chicken - rice dish?", session_id=None))
+
+    assert result["cart"]["items"] == []
+    assert result["recommendations"] == []
+    assert "couldn't find a chicken rice dish" in result["reply"]
+
+
+def test_model_cannot_add_to_cart_for_availability_question(monkeypatch, db):
+    customer = db.get(User, "user-1")
+    calls = 0
+
+    async def fake_converse(messages, system, tools):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            content = [{"toolUse": {"toolUseId": "add-1", "name": "add_to_cart", "input": {"dish_id": "D0001", "quantity": 1}}}]
+        else:
+            assert messages[-1]["content"][0]["toolResult"]["status"] == "error"
+            content = [{"text": "Vegetable Dosa is available."}]
+        return agent.bedrock_chat.NovaResponse(
+            {"role": "assistant", "content": content},
+            {"input_tokens": 10, "output_tokens": 5},
+        )
+
+    monkeypatch.setattr(agent.settings, "aws_bearer_token_bedrock", "test-key")
+    monkeypatch.setattr(agent.bedrock_chat, "converse", fake_converse)
+
+    result = asyncio.run(agent.respond_to_chat(db, customer, message="Is there a dosa available?", session_id=None))
+
+    assert result["cart"]["items"] == []
+    assert result["tool_calls"][0]["result"]["error"].startswith("The user asked to browse")
+    assert calls == 2
+
+
+def test_order_chicken_rice_cannot_fall_back_to_unrelated_dessert(db):
+    customer = db.get(User, "user-2")
+    customer.diet = "eggetarian"
+    db.add(Dish(id="D0006", restaurant_id="R001", name="Rasmalai", veg_type="veg", jain_friendly=True, spice_level=1, allergens=["dairy"], price=124, prep_minutes=10, rating=5.0))
+    db.commit()
+
+    result = asyncio.run(agent.respond_to_chat(db, customer, message="Order chicken rice", session_id=None))
+
+    assert result["cart"]["items"] == []
+    assert "excludes chicken" in result["reply"]
+
+
+def test_cart_status_follow_up_keeps_confirmation_valid(db):
+    customer = db.get(User, "user-2")
+
+    async def run():
+        first = await agent.respond_to_chat(db, customer, message="Order Egg Fried Rice", session_id=None)
+        status = await agent.respond_to_chat(db, customer, message="What is the current total and delivery address?", session_id=first["session_id"])
+        placed = await agent.respond_to_chat(db, customer, message="yes", session_id=first["session_id"])
+        return first, status, placed
+
+    first, status, placed = asyncio.run(run())
+    assert status["preview"]["confirmation_id"] == first["preview"]["confirmation_id"]
+    assert "Test street" not in status["reply"]
+    assert "Other street" in status["reply"]
+    assert placed["order"]["status"] == "PLACED"
+
+
+def test_jain_egg_question_explains_profile_conflict(db):
+    customer = db.get(User, "user-1")
+    customer.diet = "jain"
+    result = asyncio.run(agent.respond_to_chat(db, customer, message="Could I get egg fried rice instead?", session_id=None))
+    assert "jain profile excludes eggs" in result["reply"].casefold()
+    assert result["cart"]["items"] == []
+
+
+def test_distance_follow_up_does_not_invent_closer_dish(db):
+    customer = db.get(User, "user-2")
+    chat = ChatSession(user_id=customer.id, messages=[
+        {"role": "assistant", "content": "Here are two rice dishes.", "recommendations": [
+            {"name": "Rice A", "restaurant_name": "Test Kitchen", "distance_km": 3.2, "eta_minutes": 30},
+            {"name": "Rice B", "restaurant_name": "Test Kitchen", "distance_km": 3.2, "eta_minutes": 35},
+        ]},
+    ])
+    db.add(chat)
+    db.commit()
+    result = asyncio.run(agent.respond_to_chat(db, customer, message="Which of those is closer to my address?", session_id=chat.id))
+    assert "All of those options are about 3.2 km" in result["reply"]
+    assert "closer" not in result["reply"].casefold()
 
 
 def test_new_chat_allergy_removes_conflicting_cart_item(db):
