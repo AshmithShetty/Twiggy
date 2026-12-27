@@ -15,7 +15,6 @@ from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile, st
 from fastapi import Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from openai import APIError, AsyncOpenAI
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
@@ -25,6 +24,8 @@ from app.config import settings
 from app.db import Base, SessionLocal, engine, get_db
 from app.mcp_server import mcp, transport_security
 from app.models import (
+    ChatSession,
+    Confirmation,
     Dish,
     GroupOrder,
     GroupOrderItem,
@@ -33,7 +34,8 @@ from app.models import (
     User,
     now_utc,
 )
-from app.rules import CITY_CENTERS, dish_eligibility
+from app.rules import CITY_CENTERS, dish_eligibility, distance_km
+from app.request_constraints import apply_chat_constraints
 from app.schemas import (
     AddCartInput,
     AuthOut,
@@ -43,6 +45,7 @@ from app.schemas import (
     PreviewInput,
     ProfileInput,
     ProfileUpdate,
+    RestoreCartInput,
     SetQuantityInput,
     SignupInput,
     UserOut,
@@ -96,6 +99,27 @@ def _normalize_city(city: str) -> str:
     return normalized
 
 
+def _validate_delivery_point(city: str, latitude: float | None, longitude: float | None) -> None:
+    if latitude is None and longitude is None:
+        return
+    if latitude is None or longitude is None:
+        raise HTTPException(status_code=422, detail="latitude and longitude must be provided together.")
+    if distance_km(CITY_CENTERS[city], (latitude, longitude)) > 60:
+        raise HTTPException(status_code=422, detail=f"The selected pin is outside the {city} delivery area.")
+
+
+@app.get("/api/location/config")
+def location_config() -> dict[str, Any]:
+    """The web key is restricted to approved website referrers in AWS."""
+    key = settings.aws_location_web_api_key
+    return {
+        "available": bool(key),
+        "region": settings.aws_region,
+        "web_api_key": key,
+        "cities": {city: {"latitude": point[0], "longitude": point[1]} for city, point in CITY_CENTERS.items()},
+    }
+
+
 def _user_payload(user: User) -> UserOut:
     return UserOut.model_validate(user)
 
@@ -120,6 +144,17 @@ def require_user(
     return user
 
 
+def _user_chat(db: Session, user: User, session_id: str) -> ChatSession:
+    chat = db.scalar(select(ChatSession).where(ChatSession.id == session_id, ChatSession.user_id == user.id))
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Chat session not found.")
+    return chat
+
+
+def _chat_profile(user: User, chat: ChatSession) -> Any:
+    return apply_chat_constraints(user, dict(chat.state or {}))
+
+
 @app.get("/api/healthz")
 def healthz(db: Session = Depends(get_db)) -> dict[str, Any]:
     try:
@@ -135,10 +170,13 @@ def healthz(db: Session = Depends(get_db)) -> dict[str, Any]:
 
 @app.post("/api/auth/signup", response_model=AuthOut, status_code=status.HTTP_201_CREATED)
 def signup(body: SignupInput, db: Session = Depends(get_db)) -> AuthOut:
+    if not body.address.strip():
+        raise HTTPException(status_code=422, detail="A delivery address is required.")
     email = str(body.email).casefold()
     if db.scalar(select(User.id).where(User.email == email)):
         raise HTTPException(status_code=409, detail="An account with this email already exists.")
     city = _normalize_city(body.city)
+    _validate_delivery_point(city, body.latitude, body.longitude)
     user = User(
         email=email,
         name=body.name.strip(),
@@ -170,6 +208,7 @@ def create_eval_token(profile: ProfileInput, db: Session = Depends(get_db)) -> d
     if not settings.eval_token_enabled:
         raise HTTPException(status_code=404, detail="Evaluation-token creation is disabled.")
     city = _normalize_city(profile.city)
+    _validate_delivery_point(city, profile.latitude, profile.longitude)
     random_identity = uuid4().hex
     user = User(
         email=f"eval-{random_identity}@twiggy.invalid",
@@ -179,7 +218,7 @@ def create_eval_token(profile: ProfileInput, db: Session = Depends(get_db)) -> d
         diet=profile.diet,
         allergens=sorted({item.strip().casefold().replace(" ", "_") for item in profile.allergens if item.strip()}),
         budget=profile.budget,
-        address=profile.address,
+        address=profile.address.strip() or f"{city} city center (evaluation address)",
         latitude=profile.latitude,
         longitude=profile.longitude,
     )
@@ -200,14 +239,22 @@ def update_profile(
     user: User = Depends(require_user),
 ) -> UserOut:
     updates = body.model_dump(exclude_unset=True)
+    if ("latitude" in updates) != ("longitude" in updates):
+        raise HTTPException(status_code=422, detail="latitude and longitude must be updated together.")
     if "city" in updates and updates["city"] is not None:
         updates["city"] = _normalize_city(updates["city"])
+        if updates["city"] != user.city and "latitude" not in updates:
+            updates["latitude"] = None
+            updates["longitude"] = None
+    _validate_delivery_point(
+        updates.get("city") or user.city,
+        updates.get("latitude", user.latitude),
+        updates.get("longitude", user.longitude),
+    )
     if "allergens" in updates and updates["allergens"] is not None:
         updates["allergens"] = sorted({item.strip().casefold().replace(" ", "_") for item in updates["allergens"] if item.strip()})
     for key, value in updates.items():
         setattr(user, key, value)
-    if ("latitude" in updates) != ("longitude" in updates):
-        raise HTTPException(status_code=422, detail="latitude and longitude must be updated together.")
     db.commit()
     db.refresh(user)
     return _user_payload(user)
@@ -224,17 +271,22 @@ def restaurant_search(
     max_eta: int | None = Query(default=None, ge=1),
     max_spice: int | None = Query(default=None, ge=1, le=5),
     open_only: bool = True,
+    session_id: str | None = None,
     user: User = Depends(require_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    chat = _user_chat(db, user, session_id) if session_id else None
+    effective_user = _chat_profile(user, chat) if chat else user
+    chat_limit = (chat.state or {}).get("max_total") if chat else None
+    price_limit = min(value for value in (max_price, chat_limit) if value is not None) if max_price is not None or chat_limit is not None else None
     return commerce.search_catalog(
         db,
-        user,
+        effective_user,
         query=query,
         cuisine=cuisine,
         veg_only=veg_only,
-        jain_only=jain_only or user.diet == "jain",
-        max_price=max_price,
+        jain_only=jain_only or effective_user.diet == "jain",
+        max_price=price_limit,
         min_rating=min_rating,
         max_eta=max_eta,
         max_spice=max_spice,
@@ -245,10 +297,18 @@ def restaurant_search(
 @app.get("/api/restaurants/{restaurant_id}/menu")
 def menu(
     restaurant_id: str,
+    session_id: str | None = None,
     user: User = Depends(require_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return commerce.get_menu(db, user, restaurant_id)
+    chat = _user_chat(db, user, session_id) if session_id else None
+    effective_user = _chat_profile(user, chat) if chat else user
+    result = commerce.get_menu(db, effective_user, restaurant_id)
+    chat_limit = (chat.state or {}).get("max_total") if chat else None
+    if chat_limit is not None:
+        result["dishes"] = [dish for dish in result["dishes"] if dish["price"] <= chat_limit]
+        result["restaurant"]["eta_minutes"] = min((dish["eta_minutes"] for dish in result["dishes"]), default=None)
+    return result
 
 
 @app.get("/api/cart")
@@ -264,7 +324,26 @@ def add_cart_item(
     user: User = Depends(require_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return commerce.add_to_cart(db, user, body.dish_id, body.quantity, body.max_total)
+    chat = _user_chat(db, user, body.session_id) if body.session_id else None
+    effective_user = _chat_profile(user, chat) if chat else user
+    chat_limit = (chat.state or {}).get("max_total") if chat else None
+    limit = min(value for value in (body.max_total, chat_limit) if value is not None) if body.max_total is not None or chat_limit is not None else None
+    return commerce.add_to_cart(db, effective_user, body.dish_id, body.quantity, limit)
+
+
+@app.post("/api/cart/restore")
+def restore_cart(
+    body: RestoreCartInput,
+    user: User = Depends(require_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    chat = _user_chat(db, user, body.session_id) if body.session_id else None
+    effective_user = _chat_profile(user, chat) if chat else user
+    chat_limit = (chat.state or {}).get("max_total") if chat else None
+    return commerce.restore_cart(
+        db, effective_user, expected_revision=body.expected_revision,
+        items=[item.model_dump() for item in body.items], max_total=chat_limit,
+    )
 
 
 @app.put("/api/cart/items/{dish_id}")
@@ -274,7 +353,9 @@ def set_cart_item(
     user: User = Depends(require_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return commerce.update_cart_item(db, user, dish_id, body.quantity)
+    chat = _user_chat(db, user, body.session_id) if body.session_id else None
+    effective_user = _chat_profile(user, chat) if chat else user
+    return commerce.update_cart_item(db, effective_user, dish_id, body.quantity)
 
 
 @app.delete("/api/cart/items/{dish_id}")
@@ -292,7 +373,36 @@ def order_preview(
     user: User = Depends(require_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return commerce.preview_order(db, user, body.max_total)
+    chat = _user_chat(db, user, body.session_id) if body.session_id else None
+    effective_user = _chat_profile(user, chat) if chat else user
+    chat_limit = (chat.state or {}).get("max_total") if chat else None
+    limit = min(value for value in (body.max_total, chat_limit) if value is not None) if body.max_total is not None or chat_limit is not None else None
+    preview = commerce.preview_order(db, effective_user, limit)
+    if chat is not None:
+        state = dict(chat.state or {})
+        state["pending_confirmation_id"] = preview["confirmation_id"]
+        state["pending_confirmation_total"] = preview["subtotal"]
+        state["pending_high_value_confirmation"] = False
+        chat.state = state
+        db.commit()
+    return preview
+
+
+@app.get("/api/orders/preview/current")
+def current_order_preview(
+    user: User = Depends(require_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any] | None:
+    confirmation = db.scalar(select(Confirmation).where(
+        Confirmation.user_id == user.id, Confirmation.used_at.is_(None),
+    ).order_by(Confirmation.created_at.desc()))
+    if confirmation is None:
+        return None
+    for chat in db.scalars(select(ChatSession).where(ChatSession.user_id == user.id)):
+        if (chat.state or {}).get("pending_confirmation_id") == confirmation.id:
+            active = commerce.active_preview(db, _chat_profile(user, chat), confirmation.id)
+            return {**active, "session_id": chat.id} if active is not None else None
+    return commerce.active_preview(db, user, confirmation.id)
 
 
 @app.post("/api/orders/place")
@@ -301,13 +411,57 @@ def order_place(
     user: User = Depends(require_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return commerce.place_order(
+    chat = _user_chat(db, user, body.session_id) if body.session_id else None
+    matching_chat = chat is not None and (chat.state or {}).get("pending_confirmation_id") == body.confirmation_id
+    effective_user = _chat_profile(user, chat) if matching_chat else user
+    order = commerce.place_order(
         db,
-        user,
+        effective_user,
         body.confirmation_id,
         user_confirmed=body.user_confirmed,
         high_value_confirmed=body.high_value_confirmed,
     )
+    if matching_chat and chat is not None:
+        messages = list(chat.messages or [])
+        messages.extend([
+            {"role": "user", "content": "Yes, place this order."},
+            {"role": "assistant", "content": f"Order placed. Your order number is {order['id']}. Current status: {order['status']}."},
+        ])
+        chat.messages = messages[-40:]
+        db.commit()
+    return order
+
+
+@app.get("/api/chat/sessions")
+def list_chat_sessions(
+    user: User = Depends(require_user),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    chats = db.scalars(select(ChatSession).where(ChatSession.user_id == user.id).order_by(ChatSession.updated_at.desc()).limit(20))
+    return [
+        {
+            "id": chat.id,
+            "title": next((item.get("content", "")[:72] for item in (chat.messages or []) if item.get("role") == "user"), "New conversation"),
+            "updated_at": chat.updated_at.isoformat(),
+        }
+        for chat in chats
+    ]
+
+
+@app.get("/api/chat/sessions/{session_id}")
+def get_chat_session(
+    session_id: str,
+    user: User = Depends(require_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    chat = _user_chat(db, user, session_id)
+    active = commerce.active_preview(db, _chat_profile(user, chat), (chat.state or {}).get("pending_confirmation_id"))
+    return {
+        "id": chat.id,
+        "messages": [item for item in (chat.messages or []) if item.get("role") in {"user", "assistant"}],
+        "preview": {**active, "session_id": chat.id} if active is not None else None,
+        "updated_at": chat.updated_at.isoformat(),
+    }
 
 
 @app.get("/api/orders")
@@ -390,19 +544,20 @@ async def transcribe_speech(
         if len(audio_data) > MAX_TRANSCRIPTION_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="Audio recordings must be 25 MB or smaller.")
 
-        client = AsyncOpenAI(api_key=settings.groq_api_key, base_url=settings.groq_base_url)
         try:
-            result = await client.audio.transcriptions.create(
-                model=settings.groq_transcription_model,
-                file=(f"recording{suffix}", audio_data, content_type),
-                response_format="json",
-            )
-        except APIError as exc:
+            async with httpx.AsyncClient(timeout=60) as client:
+                response = await client.post(
+                    f"{settings.groq_base_url.rstrip('/')}/audio/transcriptions",
+                    headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+                    data={"model": settings.groq_transcription_model, "response_format": "json"},
+                    files={"file": (f"recording{suffix}", audio_data, content_type)},
+                )
+                response.raise_for_status()
+                transcript = response.json()["text"]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             logger.exception("Groq speech transcription request failed.")
             raise HTTPException(status_code=502, detail="Speech transcription failed. Please try recording again.") from exc
-        finally:
-            await client.close()
-        return {"text": result.text.strip()}
+        return {"text": transcript.strip()}
     finally:
         await file.close()
 
@@ -422,6 +577,12 @@ async def chat_stream(
         async def emit_delta(text_part: str) -> None:
             await queue.put({"event": "delta", "data": {"text": text_part}})
 
+        async def emit_stage(label: str) -> None:
+            await queue.put({"event": "stage", "data": {"label": label}})
+
+        async def emit_session(session_id: str) -> None:
+            await queue.put({"event": "session", "data": {"session_id": session_id}})
+
         task = asyncio.create_task(
             respond_to_chat(
                 db,
@@ -430,6 +591,8 @@ async def chat_stream(
                 session_id=body.session_id,
                 on_tool_call=emit_tool,
                 on_delta=emit_delta,
+                on_stage=emit_stage,
+                on_session=emit_session,
             )
         )
         yield "event: thinking\ndata: {}\n\n"
@@ -445,12 +608,6 @@ async def chat_stream(
                 yield f"event: {event['event']}\ndata: {json.dumps(event['data'], ensure_ascii=False, default=str)}\n\n"
             result = await task
             reply = result.get("reply", "")
-            if not result.get("streamed_text"):
-                words = reply.split(" ")
-                for index, word in enumerate(words):
-                    piece = word if index == 0 else f" {word}"
-                    yield f"event: delta\ndata: {json.dumps({'text': piece}, ensure_ascii=False)}\n\n"
-                    await asyncio.sleep(0.012)
             result.pop("reply", None)
             yield f"event: done\ndata: {json.dumps({'reply': reply, **result}, ensure_ascii=False, default=str)}\n\n"
         except HTTPException as exc:

@@ -1,7 +1,7 @@
 import asyncio
 from io import BytesIO
-from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi import HTTPException, UploadFile
 from starlette.datastructures import Headers
@@ -18,41 +18,40 @@ def audio_file(filename: str = "voice.webm", content: bytes = b"audio") -> Uploa
     )
 
 
-def test_speech_transcription_uses_configured_groq_model(monkeypatch, db):
+def test_speech_transcription_uses_configured_groq_transcription_model(monkeypatch, db):
     customer = db.get(User, "user-1")
     calls = []
 
-    class FakeTranscriptions:
-        async def create(self, **kwargs):
-            calls.append(kwargs)
-            return SimpleNamespace(text="Find a mild dosa")
-
     class FakeClient:
         def __init__(self, **kwargs):
-            assert kwargs == {
-                "api_key": "test-key",
-                "base_url": "https://api.groq.com/openai/v1",
-            }
-            self.audio = SimpleNamespace(transcriptions=FakeTranscriptions())
+            assert kwargs == {"timeout": 60}
 
-        async def close(self):
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
             return None
+
+        async def post(self, url, **kwargs):
+            calls.append((url, kwargs))
+            return httpx.Response(200, json={"text": "Find a mild dosa"}, request=httpx.Request("POST", url))
 
     monkeypatch.setattr(main.settings, "groq_api_key", "test-key")
     monkeypatch.setattr(main.settings, "groq_base_url", "https://api.groq.com/openai/v1")
     monkeypatch.setattr(main.settings, "groq_transcription_model", "whisper-large-v3-turbo")
-    monkeypatch.setattr(main, "AsyncOpenAI", FakeClient)
+    monkeypatch.setattr(main.httpx, "AsyncClient", FakeClient)
 
     result = asyncio.run(main.transcribe_speech(file=audio_file(), user=customer))
 
     assert result == {"text": "Find a mild dosa"}
-    assert calls == [
+    assert calls == [(
+        "https://api.groq.com/openai/v1/audio/transcriptions",
         {
-            "model": "whisper-large-v3-turbo",
-            "file": ("recording.webm", b"audio", "audio/webm"),
-            "response_format": "json",
-        }
-    ]
+            "headers": {"Authorization": "Bearer test-key"},
+            "data": {"model": "whisper-large-v3-turbo", "response_format": "json"},
+            "files": {"file": ("recording.webm", b"audio", "audio/webm")},
+        },
+    )]
 
 
 def test_speech_transcription_rejects_unsupported_file_types(db):

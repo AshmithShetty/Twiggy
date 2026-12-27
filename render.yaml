@@ -19,8 +19,16 @@ services:
         sync: false
       - key: GROQ_BASE_URL
         value: https://api.groq.com/openai/v1
-      - key: GROQ_MODEL
-        value: openai/gpt-oss-20b
+      - key: AWS_BEARER_TOKEN_BEDROCK
+        sync: false
+      - key: AWS_REGION
+        value: us-east-2
+      - key: AWS_LOCATION_WEB_API_KEY
+        sync: false
+      - key: AWS_LOCATION_ROUTES_API_KEY
+        sync: false
+      - key: BEDROCK_MODEL_ID
+        value: global.amazon.nova-2-lite-v1:0
       - key: GROQ_TRANSCRIPTION_MODEL
         value: whisper-large-v3-turbo
       - key: MCP_RESOURCE_URL

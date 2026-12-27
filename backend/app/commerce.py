@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.models import (
     Cart,
     CartItem,
+    ChatSession,
     Confirmation,
     Dish,
     Order,
@@ -24,7 +25,8 @@ from app.models import (
     now_utc,
     new_id,
 )
-from app.rules import dish_eligibility, effective_allergens, estimated_eta
+from app.location_routes import prime_road_metrics
+from app.rules import dish_eligibility, effective_allergens, estimated_distance_km, estimated_eta
 
 CONFIRMATION_TTL = timedelta(minutes=5)
 ORDER_STAGES = [
@@ -62,6 +64,7 @@ def dish_dict(
         result["restaurant_is_open"] = restaurant.is_open
         if user is not None:
             result["eta_minutes"] = estimated_eta(user, restaurant, dish.prep_minutes)
+            result["distance_km"] = estimated_distance_km(user, restaurant)
     return result
 
 
@@ -75,6 +78,7 @@ def restaurant_dict(restaurant: Restaurant, user: User, prep_minutes: int = 0) -
         "rating": restaurant.rating,
         "is_open": restaurant.is_open,
         "eta_minutes": estimated_eta(user, restaurant, prep_minutes),
+        "distance_km": estimated_distance_km(user, restaurant),
     }
 
 
@@ -96,6 +100,7 @@ def search_catalog(
     if max_price is None:
         max_price = user.budget
     restaurants = list(db.scalars(select(Restaurant).where(Restaurant.city == user.city)))
+    prime_road_metrics(user, restaurants)
     lowered_query = query.casefold().strip()
     query_terms = [
         term
@@ -168,9 +173,17 @@ def search_catalog(
     selected_restaurants.sort(key=lambda item: (-item.rating, item.name))
     selected_restaurants = selected_restaurants[:limit]
     selected_ids = {item.id for item in selected_restaurants}
+    eta_by_restaurant = {
+        restaurant_id: min(dish["eta_minutes"] for dish in found_dishes if dish["restaurant_id"] == restaurant_id)
+        for restaurant_id in selected_ids
+        if any(dish["restaurant_id"] == restaurant_id for dish in found_dishes)
+    }
     found_dishes = [dish for dish in found_dishes if dish["restaurant_id"] in selected_ids][: limit * 4]
+    restaurant_results = [restaurant_dict(item, user) for item in selected_restaurants]
+    for restaurant in restaurant_results:
+        restaurant["eta_minutes"] = eta_by_restaurant.get(restaurant["id"])
     return {
-        "restaurants": [restaurant_dict(item, user) for item in selected_restaurants],
+        "restaurants": restaurant_results,
         "dishes": found_dishes,
         "count": len(selected_restaurants),
     }
@@ -185,8 +198,10 @@ def get_menu(db: Session, user: User, restaurant_id: str) -> dict[str, Any]:
     for dish in dishes:
         allowed, _ = dish_eligibility(dish, user)
         if allowed:
-            visible.append(dish_dict(dish))
-    return {"restaurant": restaurant_dict(restaurant, user), "dishes": visible}
+            visible.append(dish_dict(dish, restaurant, user))
+    restaurant_result = restaurant_dict(restaurant, user)
+    restaurant_result["eta_minutes"] = min((dish["eta_minutes"] for dish in visible), default=None)
+    return {"restaurant": restaurant_result, "dishes": visible}
 
 
 def get_or_create_cart(db: Session, user: User, *, create: bool = True) -> Cart | None:
@@ -201,7 +216,7 @@ def get_or_create_cart(db: Session, user: User, *, create: bool = True) -> Cart 
 def cart_payload(db: Session, user: User, *, create: bool = True) -> dict[str, Any]:
     cart = get_or_create_cart(db, user, create=create)
     if cart is None:
-        return {"cart_id": None, "restaurant_id": None, "revision": 0, "items": [], "subtotal": 0, "currency": "INR"}
+        return {"cart_id": None, "restaurant_id": None, "restaurant_name": None, "revision": 0, "items": [], "subtotal": 0, "currency": "INR"}
     lines = list(db.execute(select(CartItem, Dish).join(Dish, Dish.id == CartItem.dish_id).where(CartItem.cart_id == cart.id)))
     items = [
         {
@@ -218,6 +233,7 @@ def cart_payload(db: Session, user: User, *, create: bool = True) -> dict[str, A
     return {
         "cart_id": cart.id,
         "restaurant_id": cart.restaurant_id,
+        "restaurant_name": db.get(Restaurant, cart.restaurant_id).name if cart.restaurant_id else None,
         "revision": cart.revision,
         "items": items,
         "subtotal": sum(item["line_total"] for item in items),
@@ -248,21 +264,23 @@ def add_to_cart(
     assert cart is not None
     if cart.restaurant_id and cart.restaurant_id != restaurant.id:
         raise HTTPException(status_code=409, detail="A cart can contain items from one restaurant. Clear it before switching restaurants.")
+    subtotal = cart_payload(db, user)["subtotal"]
+    limit = max_total if max_total is not None else cart.max_total
+    proposed_total = subtotal + dish.price * quantity
+    if limit is not None and proposed_total > limit:
+        raise HTTPException(status_code=422, detail=f"Cart total ₹{proposed_total} exceeds the requested limit of ₹{limit}.")
+    line = db.scalar(select(CartItem).where(CartItem.cart_id == cart.id, CartItem.dish_id == dish.id))
+    if line is not None and line.quantity + quantity > 30:
+        raise HTTPException(status_code=422, detail="A cart line cannot exceed 30 items.")
     cart.restaurant_id = restaurant.id
     if max_total is not None:
         cart.max_total = max_total
-    line = db.scalar(select(CartItem).where(CartItem.cart_id == cart.id, CartItem.dish_id == dish.id))
     if line is None:
         line = CartItem(cart_id=cart.id, dish_id=dish.id, quantity=quantity)
         db.add(line)
     else:
         line.quantity += quantity
-        if line.quantity > 30:
-            raise HTTPException(status_code=422, detail="A cart line cannot exceed 30 items.")
     db.flush()
-    payload = cart_payload(db, user)
-    if cart.max_total is not None and payload["subtotal"] > cart.max_total:
-        raise HTTPException(status_code=422, detail=f"Cart total ₹{payload['subtotal']} exceeds the requested limit of ₹{cart.max_total}.")
     cart.revision += 1
     db.commit()
     return cart_payload(db, user)
@@ -275,11 +293,18 @@ def update_cart_item(db: Session, user: User, dish_id: str, quantity: int) -> di
     line = db.scalar(select(CartItem).where(CartItem.cart_id == cart.id, CartItem.dish_id == dish_id))
     if line is None:
         raise HTTPException(status_code=404, detail="Item is not in the cart.")
+    dish = db.get(Dish, dish_id)
+    restaurant = db.get(Restaurant, dish.restaurant_id) if dish is not None else None
+    if dish is None or restaurant is None or restaurant.city != user.city or not restaurant.is_open:
+        raise HTTPException(status_code=409, detail="This dish is no longer available.")
+    allowed, reason = dish_eligibility(dish, user)
+    if not allowed:
+        raise HTTPException(status_code=422, detail=reason)
+    proposed_total = cart_payload(db, user)["subtotal"] + dish.price * (quantity - line.quantity)
+    if cart.max_total is not None and proposed_total > cart.max_total:
+        raise HTTPException(status_code=422, detail=f"Cart total exceeds the requested limit of ₹{cart.max_total}.")
     line.quantity = quantity
     db.flush()
-    payload = cart_payload(db, user)
-    if cart.max_total is not None and payload["subtotal"] > cart.max_total:
-        raise HTTPException(status_code=422, detail=f"Cart total exceeds the requested limit of ₹{cart.max_total}.")
     cart.revision += 1
     db.commit()
     return cart_payload(db, user)
@@ -297,6 +322,58 @@ def remove_from_cart(db: Session, user: User, dish_id: str) -> dict[str, Any]:
     remaining = db.scalar(select(CartItem.id).where(CartItem.cart_id == cart.id).limit(1))
     if remaining is None:
         cart.restaurant_id = None
+        cart.max_total = None
+    cart.revision += 1
+    db.commit()
+    return cart_payload(db, user)
+
+
+def restore_cart(
+    db: Session,
+    user: User,
+    *,
+    expected_revision: int,
+    items: list[dict[str, int | str]],
+    max_total: int | None = None,
+) -> dict[str, Any]:
+    """Undo a cart edit only if the cart is unchanged and every old line remains safe."""
+    cart = db.scalar(select(Cart).where(Cart.user_id == user.id).with_for_update())
+    if cart is None:
+        if expected_revision != 0:
+            raise HTTPException(status_code=409, detail="The cart changed; undo is no longer available.")
+        cart = get_or_create_cart(db, user)
+    assert cart is not None
+    if cart.revision != expected_revision:
+        raise HTTPException(status_code=409, detail="The cart changed; undo is no longer available.")
+    restaurant_id: str | None = None
+    subtotal = 0
+    seen: set[str] = set()
+    for item in items:
+        dish_id = str(item["dish_id"])
+        quantity = int(item["quantity"])
+        if dish_id in seen or quantity < 1 or quantity > 30:
+            raise HTTPException(status_code=422, detail="Undo contains an invalid cart line.")
+        seen.add(dish_id)
+        dish = db.get(Dish, dish_id)
+        restaurant = db.get(Restaurant, dish.restaurant_id) if dish is not None else None
+        if dish is None or restaurant is None or restaurant.city != user.city or not restaurant.is_open:
+            raise HTTPException(status_code=409, detail="An old cart item is no longer available.")
+        allowed, reason = dish_eligibility(dish, user)
+        if not allowed:
+            raise HTTPException(status_code=422, detail=reason)
+        if restaurant_id is not None and restaurant_id != restaurant.id:
+            raise HTTPException(status_code=422, detail="A cart can contain items from one restaurant.")
+        restaurant_id = restaurant.id
+        subtotal += dish.price * quantity
+    limits = [limit for limit in (cart.max_total, max_total) if limit is not None]
+    if limits and subtotal > min(limits):
+        raise HTTPException(status_code=422, detail="Undo would exceed the current cart budget.")
+    db.query(CartItem).filter(CartItem.cart_id == cart.id).delete()
+    db.flush()
+    for item in items:
+        db.add(CartItem(cart_id=cart.id, dish_id=str(item["dish_id"]), quantity=int(item["quantity"])))
+    cart.restaurant_id = restaurant_id
+    if not items:
         cart.max_total = None
     cart.revision += 1
     db.commit()
@@ -323,6 +400,8 @@ def _cart_digest(db: Session, user: User, cart: Cart) -> str:
 
 
 def preview_order(db: Session, user: User, max_total: int | None = None) -> dict[str, Any]:
+    if not user.address.strip():
+        raise HTTPException(status_code=422, detail="Add a delivery address to your profile before checkout.")
     cart = get_or_create_cart(db, user, create=False)
     if cart is None or cart.restaurant_id is None:
         raise HTTPException(status_code=409, detail="Add an item before previewing the order.")
@@ -366,7 +445,41 @@ def preview_order(db: Session, user: User, max_total: int | None = None) -> dict
         "requires_high_value_confirmation": high_value,
         "message": "Review this cart and reply yes to place the order." if not high_value else "This is over ₹2,000. Review the cart; you will be asked for a second yes before placement.",
         "cart": payload,
-        "restaurant": restaurant_dict(restaurant, user),
+        "restaurant": restaurant_dict(
+            restaurant,
+            user,
+            max(db.get(Dish, line["dish_id"]).prep_minutes for line in payload["items"]),
+        ),
+        "delivery_address": user.address,
+    }
+
+
+def active_preview(db: Session, user: User, confirmation_id: str | None) -> dict[str, Any] | None:
+    if not confirmation_id:
+        return None
+    confirmation = db.scalar(select(Confirmation).where(Confirmation.id == confirmation_id, Confirmation.user_id == user.id))
+    if confirmation is None or confirmation.used_at is not None or _aware(confirmation.expires_at) <= now_utc():
+        return None
+    cart = db.get(Cart, confirmation.cart_id)
+    if cart is None or cart.user_id != user.id or cart.revision != confirmation.cart_revision:
+        return None
+    if _cart_digest(db, user, cart) != confirmation.cart_digest:
+        return None
+    restaurant = db.get(Restaurant, cart.restaurant_id) if cart.restaurant_id else None
+    payload = cart_payload(db, user)
+    if restaurant is None or not restaurant.is_open or not payload["items"] or payload["subtotal"] != confirmation.total:
+        return None
+    prep = max(db.get(Dish, line["dish_id"]).prep_minutes for line in payload["items"])
+    return {
+        "confirmation_id": confirmation.id,
+        "expires_at": _aware(confirmation.expires_at).isoformat(),
+        "subtotal": payload["subtotal"],
+        "item_count": sum(item["quantity"] for item in payload["items"]),
+        "requires_high_value_confirmation": payload["subtotal"] > 2000,
+        "message": "Review this cart and confirm before placing the order.",
+        "cart": payload,
+        "restaurant": restaurant_dict(restaurant, user, prep),
+        "delivery_address": user.address,
     }
 
 
@@ -380,6 +493,8 @@ def place_order(
 ) -> dict[str, Any]:
     if not user_confirmed:
         raise HTTPException(status_code=409, detail="Explicit user confirmation is required.")
+    if not user.address.strip():
+        raise HTTPException(status_code=422, detail="Add a delivery address to your profile before checkout.")
     confirmation = db.scalar(
         select(Confirmation).where(Confirmation.id == confirmation_id).with_for_update()
     )
@@ -432,6 +547,12 @@ def place_order(
         )
     db.add(OrderStatusEvent(order_id=order.id, status="PLACED"))
     confirmation.used_at = now
+    for chat in db.scalars(select(ChatSession).where(ChatSession.user_id == user.id)):
+        state = dict(chat.state or {})
+        if state.get("pending_confirmation_id") == confirmation_id:
+            for field in ("pending_confirmation_id", "pending_confirmation_total", "pending_high_value_confirmation"):
+                state.pop(field, None)
+            chat.state = state
     db.query(CartItem).filter(CartItem.cart_id == cart.id).delete()
     cart.restaurant_id = None
     cart.max_total = None
@@ -472,14 +593,16 @@ def advance_order(db: Session, order: Order) -> Order:
     if order.status in {"DELIVERED", "CANCELLED"}:
         return order
     age_seconds = (now_utc() - _aware(order.created_at)).total_seconds()
-    next_status = "PLACED"
+    current_index = next((index for index, (stage, _) in enumerate(ORDER_STAGES) if stage == order.status), -1)
+    advanced = False
     for stage, threshold in ORDER_STAGES:
-        if age_seconds >= threshold:
-            next_status = stage
-    if next_status != order.status:
-        order.status = next_status
+        stage_index = next(index for index, (candidate, _) in enumerate(ORDER_STAGES) if candidate == stage)
+        if age_seconds >= threshold and stage_index > current_index:
+            order.status = stage
+            db.add(OrderStatusEvent(order_id=order.id, status=stage, created_at=_aware(order.created_at) + timedelta(seconds=threshold)))
+            advanced = True
+    if advanced:
         order.updated_at = now_utc()
-        db.add(OrderStatusEvent(order_id=order.id, status=next_status))
         db.commit()
     return order
 

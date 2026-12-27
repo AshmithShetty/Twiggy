@@ -3,6 +3,7 @@ import re
 from typing import Any
 
 from app.models import Dish, User
+from app.location_routes import road_metrics
 
 
 CITY_CENTERS: dict[str, tuple[float, float]] = {
@@ -37,6 +38,16 @@ def normalized_allergen(value: str) -> str:
     return aliases.get(value, value)
 
 
+def restricted_allergens(values: list[str]) -> set[str]:
+    restricted: set[str] = set()
+    for value in values:
+        if value.strip().casefold() in {"nut", "nuts", "all nuts"}:
+            restricted.update({"peanut", "tree_nut"})
+        else:
+            restricted.add(normalized_allergen(value))
+    return restricted
+
+
 def effective_allergens(dish: Dish) -> set[str]:
     allergens = {normalized_allergen(value) for value in (dish.allergens or [])}
     name = dish.name.casefold()
@@ -56,7 +67,7 @@ def dish_eligibility(dish: Dish, user: User) -> tuple[bool, str | None]:
         return False, "This dish is not marked Jain-friendly."
     if diet == "eggetarian" and dish.veg_type == "nonveg":
         return False, "This dish does not match the eggetarian profile."
-    restricted = {normalized_allergen(item) for item in (user.allergens or [])}
+    restricted = restricted_allergens(user.allergens or [])
     conflict = restricted.intersection(effective_allergens(dish))
     if conflict:
         return False, f"This dish contains or may contain a restricted allergen: {', '.join(sorted(conflict))}."
@@ -80,10 +91,20 @@ def user_coordinates(user: User) -> tuple[float, float]:
 
 
 def estimated_eta(user: User, restaurant: Any, prep_minutes: int = 0) -> int:
+    routed = road_metrics(user, restaurant)
+    if routed is not None:
+        return prep_minutes + routed[1]
     origin = user_coordinates(user)
     road_distance = distance_km(origin, (restaurant.latitude, restaurant.longitude)) * 1.35
     travel_minutes = max(5, ceil(road_distance / 25 * 60))
     return prep_minutes + travel_minutes
+
+
+def estimated_distance_km(user: User, restaurant: Any) -> float:
+    routed = road_metrics(user, restaurant)
+    if routed is not None:
+        return round(routed[0], 1)
+    return round(distance_km(user_coordinates(user), (restaurant.latitude, restaurant.longitude)) * 1.35, 1)
 
 
 def is_explicit_affirmative(message: str) -> bool:

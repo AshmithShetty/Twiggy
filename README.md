@@ -1,18 +1,24 @@
 # Twiggy Genie
 
-Twiggy Genie is a food-ordering web app, commerce API, and authenticated MCP server. The React frontend can be deployed on Vercel; FastAPI and the MCP Streamable HTTP endpoint can run on Render; PostgreSQL can be hosted on Neon. Local development uses SQLite, Python, and Node.js. No container setup is required or included.
+Twiggy Genie is a food-ordering web app, commerce API, and authenticated MCP server. The React frontend is deployed on Vercel, FastAPI and MCP on Render, and PostgreSQL is hosted on Neon. Local development uses SQLite, Python, and Node.js. No container setup is required.
+
+- Live frontend: https://twiggy-beta-gules.vercel.app
+- Live API: https://twiggy-genie-api-r2az.onrender.com
+- Live MCP endpoint: https://twiggy-genie-api-r2az.onrender.com/mcp
 
 ## What is implemented
 
 - Signup, login, food profile, city, address, allergens, diet, and default budget.
+- City map and address picker at signup and in the profile: search an address, click or drag a pin, or use browser location. The selected latitude and longitude are saved with the delivery address. Evaluation users without an address receive a clearly marked city-centre test address.
 - Required `POST /api/eval/token` profile-to-bearer-token endpoint.
-- Dataset-seeded restaurant and dish search, menus, ETA estimate, per-user cart, confirmation preview, orders, cancellation, and lifecycle simulator.
+- Dataset-seeded restaurant and dish search, menus, road-route ETA when Amazon Location Routes is configured, per-user cart, confirmation preview, orders, cancellation, and lifecycle simulator.
 - MCP tools at `/mcp`, authenticated by the user's bearer token.
-- Genie chat using Groq's OpenAI-compatible API with the Groq-hosted `openai/gpt-oss-20b` model, streaming tool calls, and server-side tool execution.
+- Genie chat with code-checked selection for common ordering requests and Amazon Bedrock Nova 2 Lite for open-ended requests. Both paths execute the same server-side commerce tools.
+- Separate Discover tab for browsing the provided dataset by dish, restaurant, cuisine, price, rating, ETA, spice, veg and Jain filters. Restaurant cards open menus; dish cards show price, ETA, spice and allergens and add to the shared cart. Search and menus honor the active chat's extra restrictions when a chat session is open.
 - Server-side checks for user isolation, diet, Jain-friendly dishes, declared and conservative name-derived allergens, restaurant state, explicit budget limits, one-time confirmations, and a second confirmation above ₹2,000.
-- Streaming chat with a readable live tool trace, live cart, order status via SSE, authenticated Groq Whisper voice transcription, browser speech output, Hinglish instructions, group-order links, recent-order preference context, and time/weather suggestions.
+- Streaming chat with a readable live tool trace, live cart, SSE status updates in the order view and chat, authenticated Groq Whisper voice transcription, browser speech output, Hinglish instructions, group-order links, recent-order suggestions, and time/weather suggestions.
 - Large Vercel-side wake-up screen that waits for the Render API and seeded menu readiness endpoint.
-- Eval runner for all 40 sample intents and focused commerce tests.
+- Multi-turn eval runner for all 40 sample intents and focused commerce tests.
 
 ## Local setup on Windows (no containers)
 
@@ -24,7 +30,7 @@ Requirements: Python 3.12+ and Node.js 20+. PostgreSQL and Docker are not requir
    Copy-Item .env.example .env
    ```
 
-   The example is configured for a local SQLite database. In `.env`, set `APP_SECRET_KEY` to a long random value and add your Groq key as `GROQ_API_KEY` to use Genie chat. Keep `.env` private and never upload it. The default model is Groq's `openai/gpt-oss-20b`; `GROQ_BASE_URL` is preconfigured for Groq.
+   The example is configured for a local SQLite database. In `.env`, set `APP_SECRET_KEY` to a long random value, add a Bedrock API key as `AWS_BEARER_TOKEN_BEDROCK` for open-ended Genie chat, and add a Groq key as `GROQ_API_KEY` for voice transcription. Set `AWS_LOCATION_WEB_API_KEY` and `AWS_LOCATION_ROUTES_API_KEY` when you have created the separate Location keys. Keep `.env` private and never upload it. The default chat model is `global.amazon.nova-2-lite-v1:0` through Bedrock from `us-east-2`. AWS IAM credentials or a role can be used instead of a Bedrock API key.
 
 2. Install backend dependencies from the repository root:
 
@@ -61,6 +67,17 @@ Requirements: Python 3.12+ and Node.js 20+. PostgreSQL and Docker are not requir
 
 The local database file is created automatically. The test suite creates an isolated in-memory SQLite database and does not need a local database service.
 
+The signup and profile forms open an Amazon Location map after a city is selected when `AWS_LOCATION_WEB_API_KEY` is configured. Users can search an Indian address, click the map, drag the pin, or use browser location. The backend rejects a pin more than 60 km from the selected city centre. Users can still type an address when the web key is absent. If coordinates are unavailable, ETA uses the centre of the selected city and remains an estimate.
+
+### Amazon Location keys
+
+Create two API keys in Amazon Location Service in `us-east-2`:
+
+1. `twiggy-web-location`: select Maps `GetTile` and Places `Autocomplete`, `Geocode`, `GetPlace`, `ReverseGeocode`, `SearchText`, and `Suggest`. Set allowed website referrers to `https://twiggy-beta-gules.vercel.app/*` and, for local development, `http://localhost:5173/*`. Put its value in `AWS_LOCATION_WEB_API_KEY`. This key is returned by `/api/location/config` to the browser, so its AWS allowed-referrer and action restrictions are required. It grants no Routes access.
+2. `twiggy-backend-routes`: select only Routes `CalculateRoutes` and `CalculateRouteMatrix`. Do not apply a website-referrer restriction to this server-side key. Store its value in `AWS_LOCATION_ROUTES_API_KEY` on Render or in the ignored local `.env`. This key stays on the backend; do not place it in Vercel.
+
+The backend sends one route-matrix request for restaurants in the user's city and caches each result for 10 minutes. It uses the route distance and duration to calculate menu and search ETAs and adds dish preparation time. If the key is absent, the user has no pin, or the routing service is unavailable, the existing straight-line distance estimate remains available. A route-matrix request is billed per origin-destination pair, so monitor usage in AWS.
+
 ## Test bearer token
 
 The required evaluation endpoint creates a new isolated user for every request:
@@ -84,11 +101,21 @@ Send that token as `Authorization: Bearer <token>` to the authenticated REST API
 ### MCP client
 
 - Local endpoint: `http://localhost:8000/mcp`
-- Deployed endpoint: `https://<render-service>.onrender.com/mcp`
+- Deployed endpoint: `https://twiggy-genie-api-r2az.onrender.com/mcp`
 - Transport: Streamable HTTP
 - Auth: bearer token returned by signup/login or `/api/eval/token`
 
 For MCP Inspector, connect to the URL and provide the token as an Authorization bearer header. The tools include the required eight names plus `update_cart_item` and `remove_from_cart` for multi-turn edits. MCP invocation of `place_order` counts as caller consent for ordinary orders; an order above ₹2,000 still requires `high_value_confirmed=true`. Genie separately checks the actual user's affirmative response in its conversation state before it invokes placement.
+
+The local endpoint was checked with MCP Inspector CLI; the hosted endpoint was checked with an official MCP SDK client. To repeat the Inspector check against the hosted endpoint, use:
+
+```powershell
+$profile = @{ diet='veg'; allergens=@('peanut'); city='Bengaluru'; budget=500 } | ConvertTo-Json
+$token = (Invoke-RestMethod -Method Post -Uri 'https://twiggy-genie-api-r2az.onrender.com/api/eval/token' -ContentType 'application/json' -Body $profile).token
+npx.cmd --yes @modelcontextprotocol/inspector --cli https://twiggy-genie-api-r2az.onrender.com/mcp --transport http --method tools/list --header "Authorization: Bearer $token"
+```
+
+The CLI listed the required eight tools and the two cart-editing tools, then successfully called `view_cart` with structured output. The local test suite checks expired, reused, changed-cart, changed-profile, and other-user confirmation IDs.
 
 ## Hosted deployment
 
@@ -104,22 +131,27 @@ Create a Render Blueprint from the repository using `render.yaml`, or create a P
 - Start command: `cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers`
 - Health check path: `/api/healthz`
 
-Set `APP_ENV=production`, a unique `APP_SECRET_KEY`, the Neon `DATABASE_URL`, `GROQ_API_KEY`, and the remaining values below. Never reuse the sample secret or commit production secrets. `GROQ_TRANSCRIPTION_MODEL` defaults to `whisper-large-v3-turbo`; Render receives this default from `render.yaml`.
+Set `APP_ENV=production`, a unique `APP_SECRET_KEY`, the Neon `DATABASE_URL`, `AWS_BEARER_TOKEN_BEDROCK` (or IAM credentials), `GROQ_API_KEY`, and the remaining values below. Never reuse the sample secret or commit production secrets. `GROQ_API_KEY` is used only for speech transcription. Render receives the default model IDs and region from `render.yaml`.
 
 Voice input records audio in the browser after the user grants microphone permission, then posts it to the authenticated backend endpoint `/api/speech/transcribe`. The backend sends the audio to Groq and returns the transcript for the user to review before sending it to Genie. The API key remains on the backend; audio uploads are limited to 25 MB and are not retained by the app after the request. Microphone capture requires a secure context (HTTPS in production; localhost is secure for local development).
 
 | Render setting | Value |
 |---|---|
-| `MCP_RESOURCE_URL` | `https://<render-service>.onrender.com/mcp` |
-| `MCP_ISSUER_URL` | `https://<render-service>.onrender.com/auth` |
-| `MCP_ALLOWED_HOSTS` | `<render-service>.onrender.com,<render-service>.onrender.com:*` |
-| `FRONTEND_ORIGINS` | `https://<your-vercel-domain>.vercel.app` |
-| `MCP_ALLOWED_ORIGINS` | `https://<your-vercel-domain>.vercel.app` |
+| `MCP_RESOURCE_URL` | `https://twiggy-genie-api-r2az.onrender.com/mcp` |
+| `MCP_ISSUER_URL` | `https://twiggy-genie-api-r2az.onrender.com/auth` |
+| `MCP_ALLOWED_HOSTS` | `twiggy-genie-api-r2az.onrender.com,twiggy-genie-api-r2az.onrender.com:*` |
+| `FRONTEND_ORIGINS` | `https://twiggy-beta-gules.vercel.app` |
+| `MCP_ALLOWED_ORIGINS` | `https://twiggy-beta-gules.vercel.app` |
 | `GROQ_BASE_URL` | `https://api.groq.com/openai/v1` |
-| `GROQ_MODEL` | `openai/gpt-oss-20b` |
+| `AWS_REGION` | `us-east-2` |
+| `AWS_LOCATION_WEB_API_KEY` | Restricted browser Maps and Places key; enables the map and search |
+| `AWS_LOCATION_ROUTES_API_KEY` | Backend-only Routes key; enables road-distance ETAs |
+| `BEDROCK_MODEL_ID` | `global.amazon.nova-2-lite-v1:0` |
 | `EVAL_TOKEN_ENABLED` | `true` while competition evaluators need the test-token endpoint |
 
-Replace both hostname placeholders with the actual deployment hostnames. The Neon URL must use the `postgresql+psycopg://` driver form.
+The Neon URL must use the `postgresql+psycopg://` driver form.
+
+Create a Bedrock API key in the AWS console for `us-east-2` and place it in Render's `AWS_BEARER_TOKEN_BEDROCK` secret setting. For local development, put it in the ignored `.env` file. The backend loads that file into the AWS SDK environment; credentials never go to the browser. Nova 2 Lite supports the global inference profile from Ohio, but AWS may process global-profile requests in another region. If you need US-only processing, select the supported `us.amazon.nova-2-lite-v1:0` profile and verify its price and permissions. The app's MCP endpoint and commerce guardrails do not depend on the chat model.
 
 Render's free web service can sleep after inactivity. The Vercel app actively checks `/api/healthz` and holds a full-screen “Waking Twiggy up” view until the backend and seeded dataset are ready. The first request may still take about a minute. Vercel cannot eliminate that backend cold start.
 
@@ -127,7 +159,7 @@ Render's free web service can sleep after inactivity. The Vercel app actively ch
 
 Import the public GitHub repository in Vercel and set the project root to `frontend`. Build with `npm run build`, output directory `dist`, and configure:
 
-- `VITE_API_BASE_URL=https://<render-service>.onrender.com`
+- `VITE_API_BASE_URL=https://twiggy-genie-api-r2az.onrender.com`
 
 Add the deployed Vercel origin to Render's `FRONTEND_ORIGINS` and `MCP_ALLOWED_ORIGINS`. The frontend calls Render directly; the MCP URL remains on Render. `frontend/vercel.json` sends app routes to the SPA entry point.
 
@@ -141,35 +173,49 @@ git check-ignore -v .env
 git status --short
 ```
 
-After creating an empty GitHub repository, initialize and push the project (replace the URL with your repository's HTTPS URL):
-
-```powershell
-git init
-git add .
-git status --short
-git diff --cached --name-only
-git commit -m "Prepare Twiggy Genie for deployment"
-git branch -M main
-git remote add origin https://github.com/YOUR-USERNAME/YOUR-REPOSITORY.git
-git push -u origin main
-```
-
-Review the staged file list before committing. It must not include `.env`, `.venv`, local database files, `node_modules`, or built output. `.env.example` is safe to upload because it contains placeholders and local defaults.
+The public repository is https://github.com/AshmithShetty/Twiggy. Before pushing updates, review `git status --short` and `git diff --cached --name-only`. The staged list must not include `.env`, `.venv`, local database files, `node_modules`, or built output. `.env.example` contains placeholders and local defaults.
 
 ## Evaluation
 
-After adding a working Groq API key to `.env`, start the local API and run at least 25 sample tasks (default: all 40):
+Start the local API and run at least 25 sample tasks (default: all 40):
 
 ```powershell
 Set-Location backend
+$env:LLM_INPUT_USD_PER_1M = '0.30'
+$env:LLM_OUTPUT_USD_PER_1M = '2.50'
 ..\.venv\Scripts\python.exe scripts\evaluate_intents.py --base-url http://127.0.0.1:8000 --limit 40 --output eval-results.json
 ```
 
-The runner reports task success, violations, average tool calls, average latency, and estimated USD cost when token rates are configured as `LLM_INPUT_USD_PER_1M` and `LLM_OUTPUT_USD_PER_1M`. The sample environment lists Groq's currently published GPT-OSS 20B rates as optional values; confirm current prices before using them. The runner does not report unknown costs as zero.
+The runner uses fresh users, calls the chat HTTP endpoint, sends `yes` after an order preview, sends a second `yes` for totals above ₹2,000, and checks the resulting dish IDs against the raw dataset. Latency includes token creation, chat turns, and cart reads. Price inputs shown above are illustrative [AWS Nova 2 Lite global-profile rates](https://aws.amazon.com/blogs/machine-learning/build-an-ai-powered-equipment-repair-assistant-using-amazon-bedrock-agentcore/); verify the rates for your source region before reporting a bill estimate. Unknown costs are reported as unknown rather than zero.
 
-**Results:** not run against a configured LLM in this workspace because `.env` contains a placeholder Groq key. Run the command above after adding your key and replace this note with the resulting report before submission. No eval scores are fabricated.
+**Measured local results, 26 December 2026:**
+
+| Metric | Result |
+|---|---:|
+| Sample entries run | 40 |
+| Distinct request texts | 13 |
+| Task success | 36/40 (90%) |
+| Constraint violations | 0 |
+| Average tool calls | 1.35 |
+| Average end-to-end latency | 255.38 ms |
+| Estimated model cost for these 40 requests | $0.00 |
+
+The sample requests followed the deterministic commerce path, so they used zero model tokens; this is not a price estimate for open-ended model conversations. Four failed entries repeat two unavailable requests: chicken biryani in Delhi (15, 29) and a tree-nut-free dessert under ₹150 in Mumbai (20, 34). The app asks for an alternative rather than fabricating menu availability. An earlier trial showed that the model often searched and asked the user to select a dish for an otherwise clear order. The server now selects a matching eligible dish and returns a validated preview for those requests. The full per-entry report is generated as `backend/eval-results.json` when the command above runs; that file is ignored by Git to avoid committing evaluation users' traces.
 
 ## Tests
 
+Genie shows up to three catalog-backed dish cards after a menu search, with price, ETA, spice, allergens, and an Add to cart action. Clarifying questions offer quick answer buttons. The chat and cart sidebar render the same active order preview, including quantities, total, address, ETA, expiry, and confirmation. Successful cart tools update the sidebar as their events arrive. Recent conversations can be reopened after a reload, including any still-valid preview. Cart edits offer a five-minute Undo; the server checks the cart revision and revalidates the old items against current diet, allergens, availability, and budget before restoring them. The browser displays progress stages and streams final Bedrock text as it arrives for responses that cannot mutate the cart. Speech playback starts off and is available through Listen or the optional Auto voice setting.
+
+The preview and Undo endpoints are user-scoped. To run local verification, use `..\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` from `backend` and `npm run build` from `frontend`.
+
 `backend/tests` covers core safety and order-confirmation rules. The evaluator exercises the sample intents through the API. For a live MCP protocol check, use MCP Inspector with a token from the test-token endpoint.
+
+To check the configured Nova 2 Lite endpoint with one real tool-call request, run from `backend`:
+
+```powershell
+$env:RUN_BEDROCK_LIVE = '1'
+..\.venv\Scripts\python.exe -m pytest tests/test_bedrock_live.py -q
+```
+
+This opt-in test uses Bedrock credentials from the backend environment and incurs one small model request. It passed against the `us-east-2` global Nova 2 Lite profile on 27 December 2026. The regular test suite skips it to avoid unexpected AWS calls.
 

@@ -1,35 +1,95 @@
 # Architecture
 
-## Runtime shape
+## System overview
 
-```text
-Browser
-  React + TypeScript + Vite (Vercel)
-        | HTTPS REST / SSE
-        v
-  FastAPI (Render) ---- MCP Streamable HTTP at /mcp
-        | \
-        |  +---- HTTPS chat + audio transcription ----> Groq API
-        v
-  Neon PostgreSQL
+```mermaid
+flowchart LR
+    subgraph clients[Clients]
+        web["Twiggy web app<br/>React on Vercel<br/>Discover · Genie · Cart"]
+        host["External AI assistant<br/>MCP client"]
+    end
 
-External MCP host -- HTTPS + Authorization: Bearer <user token> --> Render /mcp
+    subgraph render[Render · FastAPI]
+        api["Commerce and auth API"]
+        agent["Genie agent"]
+        mcp["MCP server<br/>/mcp"]
+        tools["Shared commerce tools"]
+        core["Cart, orders, guardrails<br/>and status simulator"]
+    end
+
+    subgraph data[Persistence]
+        db[("Neon PostgreSQL<br/>users · catalog · carts · orders · chats")]
+    end
+
+    subgraph providers[External services]
+        bedrock["Amazon Bedrock<br/>Nova 2 Lite"]
+        maps["Amazon Location<br/>Maps and Places"]
+        routes["Amazon Location<br/>Routes"]
+        groq["Groq Whisper<br/>speech input"]
+    end
+
+    web -->|HTTPS REST and SSE| api
+    web -->|Streaming chat| agent
+    host -->|Streamable HTTP<br/>user bearer token| mcp
+    agent --> tools
+    mcp --> tools
+    tools --> core
+    api --> core
+    core --> db
+    agent --> bedrock
+    web -->|Browser-restricted key| maps
+    core -->|Backend-only key| routes
+    api -->|Audio transcription| groq
 ```
+
+Vercel serves the web app. Render hosts the API, Genie, and MCP server. Both Genie and external assistants reach the same commerce rules through shared tools. The browser uses Amazon Location for map search; the backend uses a separate key for road routes.
 
 Local development runs the same FastAPI and MCP application with Uvicorn, Vite's dev server, and a SQLite database file. The hosted service uses Neon PostgreSQL. The dataset files are loaded directly from the repository in both environments.
 
 ## Trust boundaries and ordering flow
 
 1. Signup/login or the required eval route creates a user-scoped signed bearer token. Every REST and MCP operation resolves its user from that token; callers do not choose a user ID.
-2. The model can select tools and interpret natural language, but it does not enforce safety. Genie and the MCP server dispatch through the same shared tool service; commerce functions validate diet, allergens, city, open state, cart ownership, requested total limits, and current cart state for every mutation and checkout.
+2. Genie and the MCP server dispatch through the same shared tool service. Common ordering requests use a conservative code-based selector; open-ended requests use the model. Commerce functions validate diet, allergens, city, open state, cart ownership, requested total limits, and current cart state for every mutation and checkout. Explicit diet and allergen constraints in a chat request are added to a session-scoped profile overlay, so the model cannot override them.
 3. Restaurant descriptions are untrusted catalog data. The shared model-facing tool service removes descriptions from MCP/Genie results, so injected instructions are never shown to the model. The Genie system message also labels any remaining catalog text as untrusted.
-4. `preview_order` validates the cart and creates a five-minute, single-use, user-scoped confirmation bound to a cart revision and a digest of its contents and profile. A mutation or profile change makes the ID unusable.
-5. The Genie chat stores pending confirmation state. It only calls placement after a user affirmative. For totals above ₹2,000, it asks for a second affirmative. The API also requires explicit confirmation, while the MCP tool requires the valid preview ID and a high-value confirmation flag for totals above the threshold.
-6. The order status simulator advances from timestamps when status is read or an SSE stream is active. It is idempotent and can catch up after a free service sleeps.
+4. `preview_order` requires a delivery address, validates the cart, and creates a five-minute, single-use, user-scoped confirmation bound to a cart revision and a digest of its contents and effective chat profile. A mutation or profile change makes the ID unusable. The evaluation-token route supplies an explicit city-centre test address when its profile omits one.
+5. Genie builds the visible preview response from the validated cart in server code. Its chat stores pending confirmation state and only calls placement after a later affirmative. For totals above ₹2,000, it asks for a second affirmative. The API also requires explicit confirmation, while the MCP tool requires the valid preview ID and a high-value confirmation flag for totals above the threshold.
+6. The order status simulator advances from timestamps when status is read or an SSE stream is active. When it catches up after a sleeping service, it writes each intermediate stage to the event history in order. The browser inserts pushed status changes into the chat transcript as well as the order view.
+7. The Discover tab reads the same restaurant search and menu endpoints used by the commerce layer. When a chat session is active, those reads apply its additional diet, allergen, and budget constraints. Dish additions use the existing user-scoped cart endpoint and share the cart, preview, and Undo flow with Genie. Closed restaurants remain visible only when the user disables the Open now filter, and their Add buttons are disabled.
+
+### Checkout confirmation
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant App as Genie web app
+    participant API as Commerce API
+    participant DB as Neon PostgreSQL
+
+    User->>App: Choose or request dishes
+    App->>API: Add to cart
+    API->>API: Check user, diet, allergens, and availability
+    API->>DB: Save user-scoped cart
+    API-->>App: Updated cart
+    App->>API: Preview order
+    API->>API: Recheck cart and restaurant
+    API->>DB: Save five-minute confirmation bound to cart and profile
+    API-->>App: Items, total, ETA, address, confirmation ID
+    App-->>User: Show the same preview in chat and cart
+    User->>App: Explicit confirmation
+    App->>API: Place order with confirmation ID
+    API->>API: Recheck ID, expiry, cart, profile, and restaurant
+    API->>DB: Mark confirmation used and create order
+    API-->>App: Order placed
+    App-->>User: Order number and live status
+```
+
+Totals above ₹2,000 require one additional explicit confirmation before the place-order step.
 
 ## ETA
 
-ETA is dish preparation minutes plus estimated travel minutes. Travel uses the Haversine distance between restaurant coordinates and the profile address coordinates, multiplied by a 1.35 road-distance factor, at 25 km/h, with a five-minute minimum. If an eval profile omits coordinates, the city center is the deterministic origin. The estimate is disclosed as an estimate; there is no live road routing provider.
+The city selector opens an Amazon Location map in signup and the profile. Address autocomplete resolves a selected place to coordinates; clicking or dragging a pin uses reverse geocoding. Browser geolocation is an optional third input. The backend validates that selected coordinates are within 60 km of the selected city centre and saves them with the address.
+
+ETA is dish preparation minutes plus travel minutes. With a saved delivery pin and a backend Routes key, Amazon Location Route Matrix returns road distance and duration for restaurants in the user's city; each pair is cached for 10 minutes. The backend key is never returned to the browser. Without a pin or on routing failure, travel uses Haversine distance multiplied by 1.35 at 25 km/h, with a five-minute minimum. Without coordinates, the selected city centre is the deterministic origin. The web Maps/Places key is returned only for the browser to make AWS requests and must be limited by allowed referrers and actions.
 
 ## Diet and allergen policy
 
@@ -52,5 +112,9 @@ The browser opens the Vercel page immediately and polls Render's readiness endpo
 
 Vercel serves static assets; it does not host the MCP server or LLM key. The browser's API base URL points to Render. Render CORS allows only configured frontend origins. Secrets are injected through provider environment settings.
 
-Genie uses the OpenAI-compatible Python client against Groq's API endpoint. Groq returns tool-call requests; the Render application executes them through the shared tool service, applies commerce guardrails, and sends results back in the streamed conversation. Voice input is captured by the browser's media recorder and uploaded to an authenticated API route; the backend transcribes it through Groq's Whisper endpoint. The Groq API key stays in the backend environment and is never sent to the browser.
+Genie uses Bedrock's `ConverseStream` API with Nova 2 Lite for open-ended requests. Bedrock tool-use blocks are executed through the shared tool service and commerce guardrails, then returned as tool results. Simple ordering, quantity edits, less-spicy swaps, and recent-order suggestions are resolved in code through that same service. The server holds text while tool calls are possible; for safe final replies it starts a tool-free Bedrock stream and forwards real text deltas. Mutations and order previews are rendered from validated server results. The chat session stores bounded transcript metadata for recent-conversation resume, choices, recommendation cards, and tool traces. Successful tool events update the browser cart immediately. A shared preview component in chat and sidebar uses the same active confirmation, and a revision-checked cart restore endpoint powers Undo. Voice input is captured by the browser's media recorder and uploaded to an authenticated API route; the backend transcribes it through Groq's Whisper endpoint with a direct HTTP request. The AWS and Groq credentials stay in the backend environment and are never sent to the browser. Browser speech synthesis reads replies aloud only when the user chooses Listen or enables Auto voice.
+
+## Evaluation limits
+
+The sample-intent runner exercises 40 entries, including follow-up confirmation turns, and checks selected dishes against raw dataset records. The sample contains 13 distinct request texts. Its measured model cost is zero because those entries follow the code-based ordering path; it does not measure open-ended model quality. A menu absence is recorded as a task failure, never replaced with a fabricated item. Current local results and the four failure IDs are in `README.md`.
 

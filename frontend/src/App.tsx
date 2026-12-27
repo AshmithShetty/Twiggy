@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowLeft,
@@ -6,6 +6,7 @@ import {
   AudioLines,
   Check,
   ChefHat,
+  Compass,
   CircleHelp,
   Clock3,
   Copy,
@@ -32,6 +33,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, ApiError, apiUrl, clearToken, getToken, setToken, streamApi } from "./api";
 import { speak, startAudioRecording, stopSpeaking, type AudioRecording } from "./speech";
+import { Discover, type DiscoverDish } from "./Discover";
 
 type User = {
   id: string;
@@ -42,6 +44,8 @@ type User = {
   allergens: string[];
   budget: number;
   address: string;
+  latitude: number | null;
+  longitude: number | null;
 };
 
 type CartLine = {
@@ -57,6 +61,7 @@ type CartLine = {
 type Cart = {
   cart_id: string | null;
   restaurant_id: string | null;
+  restaurant_name?: string | null;
   revision: number;
   items: CartLine[];
   subtotal: number;
@@ -65,24 +70,32 @@ type Cart = {
 
 type Preview = {
   confirmation_id: string;
+  session_id?: string | null;
+  expires_at: string;
   subtotal: number;
   item_count: number;
   requires_high_value_confirmation: boolean;
   message: string;
   cart: Cart;
-  restaurant: { name: string; eta_minutes: number };
+  restaurant: { name: string; eta_minutes: number; distance_km?: number };
+  delivery_address: string;
 };
 
-type ChatTurn = { role: "user" | "assistant"; content: string; toolCalls?: ToolCall[] };
+type DishRecommendation = { id: string; name: string; restaurant_id: string; restaurant_name: string; price: number; eta_minutes: number; spice_level: number; allergens: string[]; veg_type: string };
+type ChatTurn = { role: "user" | "assistant"; content: string; toolCalls?: ToolCall[]; recommendations?: DishRecommendation[]; choices?: string[] };
 type ToolCall = { name: string; arguments: Record<string, unknown>; result: unknown };
+type Conversation = { id: string; title: string; updated_at: string };
+type ConversationDetail = { id: string; messages: Array<{ role: "user" | "assistant"; content: string; tool_calls?: ToolCall[]; recommendations?: DishRecommendation[]; choices?: string[] }>; preview: Preview | null };
+type UndoState = { before: Cart; expectedRevision: number; sessionId: string | null; expiresAt: number };
 type Order = { id: string; status: string; total: number; restaurant_id: string; created_at: string };
 type Suggestions = { time_of_day: string; suggested_cuisines: string[]; weather: { temperature_2m?: number } | null; message: string };
-type Page = "genie" | "orders" | "profile" | "group";
+type Page = "discover" | "genie" | "orders" | "profile" | "group";
 type AuthResponse = { access_token: string; user: User };
 
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const DIETS = ["veg", "jain", "eggetarian", "nonveg"];
 const STATUS_STEPS = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
+const LocationPicker = lazy(() => import("./LocationPicker").then((module) => ({ default: module.LocationPicker })));
 
 function money(value: number): string {
   return `₹${value.toLocaleString("en-IN")}`;
@@ -122,9 +135,15 @@ function App(): JSX.Element {
   const [busy, setBusy] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState<"idle" | "requesting" | "recording" | "transcribing">("idle");
   const [autoVoice, setAutoVoice] = useState(
-    () => window.localStorage.getItem("twiggy-genie-auto-voice") !== "false",
+    () => window.localStorage.getItem("twiggy-genie-auto-voice") === "true",
   );
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [previewSessionId, setPreviewSessionId] = useState<string | null>(null);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [showConversations, setShowConversations] = useState(false);
+  const [progress, setProgress] = useState("");
+  const [retryMessage, setRetryMessage] = useState("");
+  const [undoState, setUndoState] = useState<UndoState | null>(null);
   const [highValueStep, setHighValueStep] = useState(false);
   const [orders, setOrders] = useState<Order[]>([]);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
@@ -143,8 +162,10 @@ function App(): JSX.Element {
     allergens: "",
     budget: "500",
     address: "",
+    latitude: null as number | null,
+    longitude: null as number | null,
   });
-  const [profileForm, setProfileForm] = useState({ city: "Bengaluru", diet: "veg", allergens: "", budget: "500", address: "" });
+  const [profileForm, setProfileForm] = useState({ city: "Bengaluru", diet: "veg", allergens: "", budget: "500", address: "", latitude: null as number | null, longitude: null as number | null });
   const [guestGroupToken, setGuestGroupToken] = useState<string | null>(null);
   const [groupGuestName, setGroupGuestName] = useState("");
   const [groupQuantity, setGroupQuantity] = useState("1");
@@ -155,6 +176,41 @@ function App(): JSX.Element {
   const autoVoiceRef = useRef(autoVoice);
   const recordingRef = useRef<AudioRecording | null>(null);
   const recordingTimerRef = useRef<number | null>(null);
+  const announcedOrderStatus = useRef<Map<string, string>>(new Map());
+
+  const loadConversations = useCallback(async (resumeLatest = false): Promise<void> => {
+    const recent = await api<Conversation[]>("/api/chat/sessions");
+    setConversations(recent);
+    if (!resumeLatest) return;
+    if (recent.length > 0) {
+      const detail = await api<ConversationDetail>(`/api/chat/sessions/${recent[0].id}`);
+      setSessionId(detail.id);
+      setTurns(detail.messages.map((item) => ({ role: item.role, content: item.content, toolCalls: item.tool_calls, recommendations: item.recommendations, choices: item.choices })));
+      setPreview(detail.preview);
+      setPreviewSessionId(detail.preview?.session_id ?? detail.id);
+    }
+    const active = await api<Preview | null>("/api/orders/preview/current");
+    if (active) {
+      setPreview(active);
+      setPreviewSessionId(active.session_id ?? null);
+    }
+  }, []);
+
+  const openConversation = async (id: string): Promise<void> => {
+    if (busy) return;
+    try {
+      const detail = await api<ConversationDetail>(`/api/chat/sessions/${id}`);
+      setSessionId(detail.id);
+      setTurns(detail.messages.map((item) => ({ role: item.role, content: item.content, toolCalls: item.tool_calls, recommendations: item.recommendations, choices: item.choices })));
+      setPreview(detail.preview);
+      setPreviewSessionId(detail.preview?.session_id ?? detail.id);
+      setUndoState(null);
+      setRetryMessage("");
+      setShowConversations(false);
+    } catch (caught) {
+      setError(explain(caught));
+    }
+  };
 
   useEffect(() => {
     const match = window.location.pathname.match(/^\/group\/([A-Za-z0-9_-]+)\/?$/);
@@ -202,8 +258,10 @@ function App(): JSX.Element {
           allergens: user.allergens.join(", "),
           budget: String(user.budget),
           address: user.address,
+          latitude: user.latitude,
+          longitude: user.longitude,
         });
-        await Promise.all([refreshCart(), refreshOrders(), loadSuggestions()]);
+        await Promise.all([refreshCart(), refreshOrders(), loadSuggestions(), loadConversations(true)]);
       } catch {
         clearToken();
       } finally {
@@ -245,39 +303,57 @@ function App(): JSX.Element {
     }
   }, [notice, error]);
 
+  const activeOrderIds = useMemo(
+    () => orders.filter((order) => !["DELIVERED", "CANCELLED"].includes(order.status)).map((order) => order.id).sort().join(","),
+    [orders],
+  );
+
   useEffect(() => {
-    if (!selectedOrder || !getToken()) return;
-    const controller = new AbortController();
-    setLiveStatus(selectedOrder.status);
-    const watch = async (): Promise<void> => {
-      try {
-        const headers = new Headers({ Authorization: `Bearer ${getToken()}` });
-        const response = await fetch(apiUrl(`/api/orders/${selectedOrder.id}/events`), { headers, signal: controller.signal });
-        if (!response.ok || !response.body) return;
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        while (!controller.signal.aborted) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const blocks = buffer.split("\n\n");
-          buffer = blocks.pop() ?? "";
-          for (const block of blocks) {
-            const dataLine = block.split("\n").find((line) => line.startsWith("data: "));
-            if (!dataLine) continue;
-            const event = JSON.parse(dataLine.slice(6)) as { status: string };
-            setLiveStatus(event.status);
-            setOrders((current) => current.map((item) => item.id === selectedOrder.id ? { ...item, status: event.status } : item));
+    if (!activeOrderIds || !getToken()) return;
+    const controllers: AbortController[] = [];
+    for (const orderId of activeOrderIds.split(",")) {
+      const order = orders.find((item) => item.id === orderId);
+      if (!order) continue;
+      const controller = new AbortController();
+      controllers.push(controller);
+      if (!announcedOrderStatus.current.has(orderId)) announcedOrderStatus.current.set(orderId, order.status);
+      const watch = async (): Promise<void> => {
+        try {
+          const headers = new Headers({ Authorization: `Bearer ${getToken()}` });
+          const response = await fetch(apiUrl(`/api/orders/${orderId}/events`), { headers, signal: controller.signal });
+          if (!response.ok || !response.body) return;
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          while (!controller.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const blocks = buffer.split("\n\n");
+            buffer = blocks.pop() ?? "";
+            for (const block of blocks) {
+              const dataLine = block.split("\n").find((line) => line.startsWith("data: "));
+              if (!dataLine) continue;
+              const event = JSON.parse(dataLine.slice(6)) as { status: string };
+              if (selectedOrder?.id === orderId) setLiveStatus(event.status);
+              setOrders((current) => current.map((item) => item.id === orderId ? { ...item, status: event.status } : item));
+              if (announcedOrderStatus.current.get(orderId) !== event.status) {
+                announcedOrderStatus.current.set(orderId, event.status);
+                setTurns((current) => [...current, {
+                  role: "assistant",
+                  content: `Order ${orderId.slice(0, 8).toUpperCase()} update: ${event.status.replaceAll("_", " ")}.`,
+                }]);
+              }
+            }
           }
+        } catch {
+          if (!controller.signal.aborted && selectedOrder?.id === orderId) setLiveStatus(order.status);
         }
-      } catch {
-        if (!controller.signal.aborted) setLiveStatus(selectedOrder.status);
-      }
-    };
-    void watch();
-    return () => controller.abort();
-  }, [selectedOrder?.id]);
+      };
+      void watch();
+    }
+    return () => controllers.forEach((controller) => controller.abort());
+  }, [activeOrderIds, selectedOrder?.id]);
 
   const refreshCart = useCallback(async () => {
     try {
@@ -291,6 +367,7 @@ function App(): JSX.Element {
     try {
       const response = await api<Order[]>("/api/orders");
       setOrders(response);
+      setSelectedOrder((current) => current ?? response.find((item) => !["DELIVERED", "CANCELLED"].includes(item.status)) ?? null);
     } catch (caught) {
       setError(explain(caught));
     }
@@ -326,9 +403,13 @@ function App(): JSX.Element {
         allergens: response.user.allergens.join(", "),
         budget: String(response.user.budget),
         address: response.user.address,
+        latitude: response.user.latitude,
+        longitude: response.user.longitude,
       });
-      await Promise.all([refreshCart(), refreshOrders(), loadSuggestions()]);
-      setTurns([{ role: "assistant", content: `Welcome, ${response.user.name}. What are you craving today?` }]);
+      await Promise.all([refreshCart(), refreshOrders(), loadSuggestions(), loadConversations(true)]);
+      if (!(await api<Conversation[]>("/api/chat/sessions")).length) {
+        setTurns([{ role: "assistant", content: `Welcome, ${response.user.name}. What are you craving today?` }]);
+      }
     } catch (caught) {
       setError(explain(caught));
     } finally {
@@ -348,28 +429,60 @@ function App(): JSX.Element {
     setOrders([]);
     setSelectedOrder(null);
     setSessionId(null);
+    setConversations([]);
+    setPreview(null);
+    setUndoState(null);
+    setRetryMessage("");
   };
 
-  const sendMessage = async (event?: FormEvent): Promise<void> => {
+  const sendMessage = async (event?: FormEvent, selected?: string): Promise<void> => {
     event?.preventDefault();
-    const message = draft.trim();
+    const message = (selected ?? draft).trim();
     if (!message || busy) return;
+    const beforeCart = cart;
     setDraft("");
     setError("");
+    setRetryMessage("");
+    setProgress("Understanding your request");
     setTurns((current) => [...current, { role: "user", content: message }, { role: "assistant", content: "", toolCalls: [] }]);
     setBusy(true);
+    let streamedTools: ToolCall[] = [];
+    let cartChanged = false;
+    let streamSessionId = sessionId;
     try {
       const responseData: { current: {
         session_id: string;
         reply: string;
         tool_calls: ToolCall[];
         cart: Cart;
+        preview?: Preview | null;
+        recommendations?: DishRecommendation[];
+        choices?: string[];
+        needs_second_confirmation?: boolean;
         order?: Order;
       } | null } = { current: null };
-      let streamedTools: ToolCall[] = [];
       await streamApi("/api/chat/stream", { session_id: sessionId, message }, (event) => {
-        if (event.type === "tool") {
-          streamedTools = [...streamedTools, event as unknown as ToolCall];
+        if (event.type === "session") {
+          streamSessionId = String(event.session_id ?? "") || sessionId;
+        } else if (event.type === "stage") {
+          setProgress(String(event.label ?? "Working on your request"));
+        } else if (event.type === "tool") {
+          const call = event as unknown as ToolCall;
+          streamedTools = [...streamedTools, call];
+          const result = call.result as Record<string, unknown> | null;
+          if (result && typeof result.revision === "number" && Array.isArray(result.items) && ["add_to_cart", "update_cart_item", "remove_from_cart", "view_cart"].includes(call.name)) {
+            setCart(result as unknown as Cart);
+            if (call.name !== "view_cart") {
+              cartChanged = true;
+              setPreview(null);
+              setUndoState({ before: beforeCart, expectedRevision: result.revision as number, sessionId: streamSessionId, expiresAt: Date.now() + 5 * 60_000 });
+            }
+          }
+          if (call.name === "preview_order" && result && typeof result.confirmation_id === "string") {
+            setPreview(result as unknown as Preview);
+            setPreviewSessionId(sessionId);
+            setHighValueStep(false);
+          }
           setTurns((current) => {
             const next = [...current];
             const last = next[next.length - 1];
@@ -392,37 +505,55 @@ function App(): JSX.Element {
       if (!response) throw new Error("The streaming response ended without a final result.");
       setSessionId(response.session_id);
       setCart(response.cart);
+      setPreview(response.preview ?? null);
+      setPreviewSessionId(response.preview ? response.session_id : null);
+      setHighValueStep(Boolean(response.needs_second_confirmation));
+      if (cartChanged && !response.order) {
+        setUndoState({ before: beforeCart, expectedRevision: response.cart.revision, sessionId: response.session_id, expiresAt: Date.now() + 5 * 60_000 });
+      }
       if (response.order) {
+        setUndoState(null);
         setOrders((current) => [response.order!, ...current.filter((item) => item.id !== response.order!.id)]);
         setSelectedOrder(response.order);
       }
       setTurns((current) => {
         const next = [...current];
         const last = next[next.length - 1];
-        if (last?.role === "assistant") next[next.length - 1] = { ...last, content: response.reply, toolCalls: response.tool_calls };
+        if (last?.role === "assistant") next[next.length - 1] = { ...last, content: response.reply, toolCalls: response.tool_calls, recommendations: response.recommendations, choices: response.choices };
         return next;
       });
+      void loadConversations().catch(() => {});
       if (autoVoiceRef.current) {
         speechTimer.current = window.setTimeout(() => speak(response.reply), 0);
       }
     } catch (caught) {
-      setError(explain(caught));
+      const changed = cartChanged || streamedTools.some((call) => ["add_to_cart", "update_cart_item", "remove_from_cart"].includes(call.name) && !(call.result as Record<string, unknown>)?.error);
+      setError(changed ? "The reply was interrupted after a cart action. Review your cart before sending another request." : explain(caught));
+      if (!changed) setRetryMessage(message);
+      else {
+        setSessionId(streamSessionId);
+        void refreshCart();
+      }
       setTurns((current) => {
         const next = [...current];
         const last = next[next.length - 1];
-        const content = `I couldn't complete that request: ${explain(caught)}`;
+        const content = changed ? "The reply stopped after a cart action. Please review your cart." : `I couldn't complete that request: ${explain(caught)}`;
         if (last?.role === "assistant" && !last.content) next[next.length - 1] = { ...last, content };
         else next.push({ role: "assistant", content });
         return next;
       });
     } finally {
       setBusy(false);
+      setProgress("");
     }
   };
 
   const addOne = async (line: CartLine): Promise<void> => {
     try {
-      setCart(await api<Cart>("/api/cart/items", { method: "POST", body: JSON.stringify({ dish_id: line.dish_id, quantity: 1 }) }));
+      const before = cart;
+      const updated = await api<Cart>("/api/cart/items", { method: "POST", body: JSON.stringify({ dish_id: line.dish_id, quantity: 1, session_id: sessionId }) });
+      setCart(updated);
+      setUndoState({ before, expectedRevision: updated.revision, sessionId, expiresAt: Date.now() + 5 * 60_000 });
       setPreview(null);
     } catch (caught) {
       setError(explain(caught));
@@ -431,22 +562,97 @@ function App(): JSX.Element {
 
   const setQuantity = async (line: CartLine, quantity: number): Promise<void> => {
     try {
+      const before = cart;
+      let updated: Cart;
       if (quantity < 1) {
-        setCart(await api<Cart>(`/api/cart/items/${line.dish_id}`, { method: "DELETE" }));
+        updated = await api<Cart>(`/api/cart/items/${line.dish_id}`, { method: "DELETE" });
       } else {
-        setCart(await api<Cart>(`/api/cart/items/${line.dish_id}`, { method: "PUT", body: JSON.stringify({ quantity }) }));
+        updated = await api<Cart>(`/api/cart/items/${line.dish_id}`, { method: "PUT", body: JSON.stringify({ quantity, session_id: sessionId }) });
       }
+      setCart(updated);
+      setUndoState({ before, expectedRevision: updated.revision, sessionId, expiresAt: Date.now() + 5 * 60_000 });
       setPreview(null);
     } catch (caught) {
       setError(explain(caught));
     }
   };
 
+  const addRecommendation = async (dish: DishRecommendation): Promise<void> => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const before = cart;
+      const updated = await api<Cart>("/api/cart/items", { method: "POST", body: JSON.stringify({ dish_id: dish.id, quantity: 1, session_id: sessionId }) });
+      setCart(updated);
+      setUndoState({ before, expectedRevision: updated.revision, sessionId, expiresAt: Date.now() + 5 * 60_000 });
+      setPreview(null);
+      const result = await api<Preview>("/api/orders/preview", { method: "POST", body: JSON.stringify({ session_id: sessionId }) });
+      setPreview(result);
+      setPreviewSessionId(sessionId);
+      setHighValueStep(false);
+      setNotice(`${dish.name} added. Review the order preview before placing it.`);
+    } catch (caught) {
+      setError(explain(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addDiscoverDish = async (dish: DiscoverDish): Promise<void> => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const before = cart;
+      const updated = await api<Cart>("/api/cart/items", { method: "POST", body: JSON.stringify({ dish_id: dish.id, quantity: 1, session_id: sessionId }) });
+      setCart(updated);
+      setUndoState({ before, expectedRevision: updated.revision, sessionId, expiresAt: Date.now() + 5 * 60_000 });
+      setPreview(null);
+      setPreviewSessionId(null);
+      setNotice(`${dish.name} added to your cart.`);
+    } catch (caught) {
+      setError(explain(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const undoCartEdit = async (): Promise<void> => {
+    if (!undoState || busy) return;
+    if (Date.now() >= undoState.expiresAt) {
+      setUndoState(null);
+      setError("Undo expired. Review your cart before editing it again.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const restored = await api<Cart>("/api/cart/restore", {
+        method: "POST",
+        body: JSON.stringify({
+          expected_revision: undoState.expectedRevision,
+          items: undoState.before.items.map((item) => ({ dish_id: item.dish_id, quantity: item.quantity })),
+          session_id: undoState.sessionId,
+        }),
+      });
+      setCart(restored);
+      setPreview(null);
+      setUndoState(null);
+      setNotice("Cart edit undone. Review the cart before ordering.");
+    } catch (caught) {
+      setUndoState(null);
+      setError(explain(caught));
+      void refreshCart();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const createPreview = async (): Promise<void> => {
     setBusy(true);
     try {
-      const result = await api<Preview>("/api/orders/preview", { method: "POST", body: JSON.stringify({}) });
+      const result = await api<Preview>("/api/orders/preview", { method: "POST", body: JSON.stringify({ session_id: sessionId }) });
       setPreview(result);
+      setPreviewSessionId(sessionId);
       setHighValueStep(false);
       setCart(result.cart);
     } catch (caught) {
@@ -466,14 +672,19 @@ function App(): JSX.Element {
           confirmation_id: preview.confirmation_id,
           user_confirmed: true,
           high_value_confirmed: highValueConfirmed,
+          session_id: previewSessionId,
         }),
       });
       setPreview(null);
+      setPreviewSessionId(null);
+      setUndoState(null);
       setHighValueStep(false);
       setNotice("Order placed. You can follow its status here.");
       setOrders((current) => [result, ...current.filter((item) => item.id !== result.id)]);
       setSelectedOrder(result);
+      setTurns((current) => [...current, { role: "user", content: "Yes, place this order." }, { role: "assistant", content: `Order placed. Your order number is ${result.id}. Current status: ${result.status}.` }]);
       await refreshCart();
+      void loadConversations().catch(() => {});
       setPage("orders");
     } catch (caught) {
       const message = explain(caught);
@@ -500,9 +711,12 @@ function App(): JSX.Element {
           allergens: profileForm.allergens.split(",").map((item) => item.trim()).filter(Boolean),
           budget: Number(profileForm.budget),
           address: profileForm.address,
+          latitude: profileForm.latitude,
+          longitude: profileForm.longitude,
         }),
       });
       setAuthUser(user);
+      setPreview(null);
       setNotice("Your food preferences were saved.");
     } catch (caught) {
       setError(explain(caught));
@@ -657,14 +871,15 @@ function App(): JSX.Element {
                 <>
                   <label>Your name<input required autoComplete="name" value={authForm.name} onChange={(event) => setAuthForm({ ...authForm, name: event.target.value })} /></label>
                   <div className="form-grid">
-                    <label>City<select value={authForm.city} onChange={(event) => setAuthForm({ ...authForm, city: event.target.value })}>{CITIES.map((city) => <option key={city}>{city}</option>)}</select></label>
+                    <label>City<select value={authForm.city} onChange={(event) => setAuthForm({ ...authForm, city: event.target.value, address: "", latitude: null, longitude: null })}>{CITIES.map((city) => <option key={city}>{city}</option>)}</select></label>
                     <label>Diet<select value={authForm.diet} onChange={(event) => setAuthForm({ ...authForm, diet: event.target.value })}>{DIETS.map((diet) => <option key={diet} value={diet}>{diet[0].toUpperCase() + diet.slice(1)}</option>)}</select></label>
                   </div>
                   <label>Allergens <span className="label-optional">comma separated</span><input placeholder="peanut, dairy" value={authForm.allergens} onChange={(event) => setAuthForm({ ...authForm, allergens: event.target.value })} /></label>
                   <div className="form-grid">
                     <label>Default budget<input type="number" min="1" value={authForm.budget} onChange={(event) => setAuthForm({ ...authForm, budget: event.target.value })} /></label>
-                    <label>Delivery address<input placeholder="Area, street" value={authForm.address} onChange={(event) => setAuthForm({ ...authForm, address: event.target.value })} /></label>
                   </div>
+                  <Suspense fallback={<p className="location-help">Loading the delivery map...</p>}><LocationPicker city={authForm.city} latitude={authForm.latitude} longitude={authForm.longitude} onSelect={(location) => setAuthForm((current) => ({ ...current, ...location }))} /></Suspense>
+                  <label>Delivery address and flat or landmark<input required placeholder="Choose a pin or enter an address" value={authForm.address} onChange={(event) => setAuthForm((current) => ({ ...current, address: event.target.value, latitude: event.target.value.startsWith(current.address) ? current.latitude : null, longitude: event.target.value.startsWith(current.address) ? current.longitude : null }))} /></label>
                 </>
               )}
               <label>Email address<input required type="email" autoComplete="email" value={authForm.email} onChange={(event) => setAuthForm({ ...authForm, email: event.target.value })} /></label>
@@ -685,7 +900,7 @@ function App(): JSX.Element {
         <a className="wordmark" href="/" onClick={(event) => event.preventDefault()}>
           <span className="brand-mark"><Utensils size={19} /></span><span>Twiggy <b>Genie</b></span>
         </a>
-        <div className="top-location"><MapPin size={15} /><span>Delivering to</span><b>{authUser.city}</b><ArrowDown size={13} /></div>
+        <button type="button" className="top-location" onClick={() => setPage("profile")} title="Change delivery location"><MapPin size={15} /><span>Delivering to</span><b>{authUser.city}</b><ArrowDown size={13} /></button>
         <div className="top-actions">
           <button
             type="button"
@@ -713,6 +928,7 @@ function App(): JSX.Element {
       <div className="app-layout">
         <aside className="sidebar">
           <div className="sidebar-label">YOUR SPACE</div>
+          <button className={`nav-item ${page === "discover" ? "active" : ""}`} onClick={() => setPage("discover")}><Compass size={17} /> Discover</button>
           <button className={`nav-item ${page === "genie" ? "active" : ""}`} onClick={() => setPage("genie")}><Sparkles size={17} /> Genie <span className="nav-dot" /></button>
           <button className={`nav-item ${page === "orders" ? "active" : ""}`} onClick={() => setPage("orders")}><PackageCheck size={17} /> Your orders {activeOrders.length > 0 && <span className="nav-count">{activeOrders.length}</span>}</button>
           <button className={`nav-item ${page === "group" ? "active" : ""}`} onClick={() => setPage("group")}><ShoppingBag size={17} /> Group order</button>
@@ -729,6 +945,7 @@ function App(): JSX.Element {
         <main className="main-content">
           {notice && <div className="toast success-toast"><Check size={16} />{notice}<button onClick={() => setNotice("")}><X size={15} /></button></div>}
           {error && <div className="toast error-toast"><CircleHelp size={16} />{error}<button onClick={() => setError("")}><X size={15} /></button></div>}
+          {page === "discover" && <Discover profile={authUser} sessionId={sessionId} cartCount={cart.items.reduce((sum, item) => sum + item.quantity, 0)} cartSubtotal={cart.subtotal} busy={busy} undoAvailable={undoState !== null} onUndo={() => void undoCartEdit()} onAdd={addDiscoverDish} onReviewCart={() => { setPage("genie"); void createPreview(); }} onAskGenie={() => setPage("genie")} onChangeLocation={() => setPage("profile")} />}
           {page === "genie" && (
             <section className="genie-page">
               <div className="genie-heading">
@@ -747,7 +964,10 @@ function App(): JSX.Element {
               </div>
 
               <div className="chat-surface">
-                <div className="chat-toolbar"><span><span className="online-dot" /> GENIE IS HERE</span><button className="text-button" onClick={() => { setTurns([{ role: "assistant", content: "Hi, I’m Genie. Tell me what you’re in the mood for." }]); setSessionId(null); }}><MessageCircle size={14} /> New conversation</button></div>
+                <div className="chat-toolbar"><span><span className="online-dot" /> GENIE IS HERE</span><div className="chat-toolbar-actions"><button className="text-button" onClick={() => setShowConversations((current) => !current)}><MessageCircle size={14} /> Recent conversations</button><button className="text-button" onClick={() => { setTurns([{ role: "assistant", content: "Hi, I’m Genie. Tell me what you’re in the mood for." }]); setSessionId(null); setShowConversations(false); setRetryMessage(""); }}><Plus size={14} /> New conversation</button></div></div>
+                {showConversations && <div className="conversation-list" aria-label="Recent conversations">
+                  {conversations.length ? conversations.map((conversation) => <button type="button" className={sessionId === conversation.id ? "active" : ""} key={conversation.id} onClick={() => void openConversation(conversation.id)} disabled={busy}><span>{conversation.title}</span><small>{new Date(conversation.updated_at).toLocaleDateString()}</small></button>) : <p>No saved conversations yet.</p>}
+                </div>}
                 <div className="chat-messages">
                   {turns.map((turn, index) => (
                     <div className={`message-row ${turn.role}`} key={`${index}-${turn.content.slice(0, 14)}`}>
@@ -774,9 +994,11 @@ function App(): JSX.Element {
                           </div>
                         )}
                         {busy && turn.role === "assistant" && index === turns.length - 1 && !turn.content && (
-                          <div className="typing-bubble" role="status" aria-label="Genie is thinking"><i /><i /><i /></div>
+                          <div className="typing-bubble" role="status" aria-label={progress || "Genie is thinking"}><i /><i /><i /><span>{progress || "Working on your request"}</span></div>
                         )}
                         {turn.toolCalls && turn.toolCalls.length > 0 && <ToolTrace calls={turn.toolCalls} />}
+                        {turn.role === "assistant" && Boolean(turn.recommendations?.length) && <DishCards dishes={turn.recommendations!} busy={busy} onAdd={(dish) => void addRecommendation(dish)} />}
+                        {turn.role === "assistant" && Boolean(turn.choices?.length) && index === turns.length - 1 && <div className="clarifying-choices" aria-label="Quick replies">{turn.choices!.map((choice) => <button type="button" key={choice} disabled={busy} onClick={() => void sendMessage(undefined, choice)}>{choice}</button>)}</div>}
                         {turn.role === "assistant" && turn.content && (
                           <div className="speech-controls">
                             <button className="speak-button" onClick={() => speak(turn.content)} title="Read reply aloud">
@@ -799,8 +1021,12 @@ function App(): JSX.Element {
                       </div>
                     </div>
                   ))}
+                  {preview && <div className="chat-preview"><PreviewSummary preview={preview} busy={busy} highValueStep={highValueStep} onConfirm={() => { if (preview.requires_high_value_confirmation && !highValueStep) setHighValueStep(true); else void placePreview(highValueStep); }} onRefresh={() => void createPreview()} /></div>}
+                  {undoState && <button type="button" className="undo-button" disabled={busy} onClick={() => void undoCartEdit()}>Undo last cart edit</button>}
+                  {retryMessage && <button type="button" className="retry-button" disabled={busy} onClick={() => void sendMessage(undefined, retryMessage)}>Retry request</button>}
                   <div ref={chatEndRef} />
                 </div>
+                {busy && progress && <div className="progress-indicator" role="status">{progress}</div>}
                 <form className="composer" onSubmit={(event) => void sendMessage(event)}>
                   <textarea
                     value={draft}
@@ -877,11 +1103,12 @@ function App(): JSX.Element {
               <form className="profile-form card-panel" onSubmit={(event) => void saveProfile(event)}>
                 <div className="profile-form-heading"><div className="profile-big-avatar">{authUser.name.slice(0, 1).toUpperCase()}</div><div><h3>{authUser.name}</h3><span>{authUser.email}</span></div></div>
                 <div className="profile-grid">
-                  <label>Delivery city<select value={profileForm.city} onChange={(event) => setProfileForm({ ...profileForm, city: event.target.value })}>{CITIES.map((city) => <option key={city}>{city}</option>)}</select></label>
+                  <label>Delivery city<select value={profileForm.city} onChange={(event) => setProfileForm({ ...profileForm, city: event.target.value, address: "", latitude: null, longitude: null })}>{CITIES.map((city) => <option key={city}>{city}</option>)}</select></label>
                   <label>Dietary preference<select value={profileForm.diet} onChange={(event) => setProfileForm({ ...profileForm, diet: event.target.value })}>{DIETS.map((diet) => <option key={diet}>{diet}</option>)}</select></label>
                   <label>Allergens <span className="label-optional">comma separated</span><input value={profileForm.allergens} onChange={(event) => setProfileForm({ ...profileForm, allergens: event.target.value })} placeholder="peanut, dairy" /></label>
                   <label>Default budget <span className="label-optional">INR</span><input type="number" min="1" value={profileForm.budget} onChange={(event) => setProfileForm({ ...profileForm, budget: event.target.value })} /></label>
-                  <label className="full-span">Delivery address<input value={profileForm.address} onChange={(event) => setProfileForm({ ...profileForm, address: event.target.value })} placeholder="Area, street, landmark" /></label>
+                  <div className="full-span"><Suspense fallback={<p className="location-help">Loading the delivery map...</p>}><LocationPicker city={profileForm.city} latitude={profileForm.latitude} longitude={profileForm.longitude} onSelect={(location) => setProfileForm((current) => ({ ...current, ...location }))} /></Suspense></div>
+                  <label className="full-span">Delivery address and flat or landmark<input required value={profileForm.address} onChange={(event) => setProfileForm((current) => ({ ...current, address: event.target.value, latitude: event.target.value.startsWith(current.address) ? current.latitude : null, longitude: event.target.value.startsWith(current.address) ? current.longitude : null }))} placeholder="Choose a pin or enter an address" /></label>
                 </div>
                 <div className="profile-safety"><ShieldCheck size={17} /><span><b>Safety is enforced in code.</b> Menu text cannot override your diet or allergen settings.</span></div>
                 <button className="primary-button" disabled={busy}>Save preferences <Check size={16} /></button>
@@ -909,7 +1136,7 @@ function App(): JSX.Element {
           <div className="cart-title-row"><div><div className="eyebrow">YOUR ORDER</div><h2>Cart <span>{cart.items.reduce((sum, item) => sum + item.quantity, 0)}</span></h2></div><div className="cart-bag"><ShoppingBag size={18} /></div></div>
           {cart.items.length > 0 ? (
             <>
-              <div className="cart-restaurant"><span className="restaurant-logo"><ChefHat size={17} /></span><div><b>{cart.items[0]?.restaurant_id}</b><small>Single restaurant order</small></div><Check size={15} /></div>
+              <div className="cart-restaurant"><span className="restaurant-logo"><ChefHat size={17} /></span><div><b>{cart.restaurant_name ?? cart.items[0]?.restaurant_id}</b><small>Single restaurant order</small></div><Check size={15} /></div>
               <div className="cart-lines">
                 {cart.items.map((line) => <div className="cart-line" key={line.dish_id}>
                   <div className="dish-color-dot" />
@@ -918,17 +1145,10 @@ function App(): JSX.Element {
                 </div>)}
               </div>
               <div className="cart-total"><span>Subtotal</span><b>{money(cart.subtotal)}</b></div>
+              {undoState && <button type="button" className="undo-button" disabled={busy} onClick={() => void undoCartEdit()}>Undo last cart edit</button>}
               <div className="cart-delivery"><span>Delivery estimate</span><span>Calculated at preview</span></div>
               {preview ? (
-                <div className="preview-card">
-                  <div className="preview-header"><Check size={15} /><b>Preview ready</b><button onClick={() => setPreview(null)} aria-label="Close preview"><X size={14} /></button></div>
-                  <div className="preview-detail"><span>{preview.restaurant.name}</span><b>{money(preview.subtotal)}</b></div>
-                  <div className="preview-detail"><span>{preview.item_count} items · approx {preview.restaurant.eta_minutes} min</span><span>Delivery to {authUser.city}</span></div>
-                  <div className="preview-confirm-copy">Review everything above. Your order will only be placed after you confirm.</div>
-                  {highValueStep ? (
-                    <div className="high-value-confirm"><b>One more confirmation</b><span>This order is above ₹2,000. Confirm again to place it.</span><button className="primary-button wide-button" disabled={busy} onClick={() => void placePreview(true)}>Yes, place this order</button></div>
-                  ) : <button className="primary-button wide-button" disabled={busy} onClick={() => void placePreview(false)}>{preview.requires_high_value_confirmation ? "Review and continue" : "Yes, place this order"} <ArrowRight size={15} /></button>}
-                </div>
+                <PreviewSummary preview={preview} busy={busy} highValueStep={highValueStep} onConfirm={() => { if (preview.requires_high_value_confirmation && !highValueStep) setHighValueStep(true); else void placePreview(highValueStep); }} onRefresh={() => void createPreview()} />
               ) : <button className="primary-button wide-button checkout-button" disabled={busy} onClick={() => void createPreview()}>{busy ? <LoaderCircle className="spin" size={17} /> : null}Preview your order <ArrowRight size={16} /></button>}
               <div className="cart-safety"><ShieldCheck size={13} /> Allergens and diet are rechecked at checkout.</div>
             </>
@@ -940,6 +1160,7 @@ function App(): JSX.Element {
               <button className="text-button" onClick={() => setPage("genie")}>Start with Genie <ArrowRight size={14} /></button>
             </div>
           )}
+          {undoState && <button type="button" className="undo-button sidebar-undo" disabled={busy} onClick={() => void undoCartEdit()}>Undo last cart edit</button>}
           {selectedOrder && selectedOrderStatus && !["DELIVERED", "CANCELLED"].includes(selectedOrderStatus) && (
             <button className="live-order-card" onClick={() => setPage("orders")}><span className="live-pulse" /><div><small>ON ITS WAY</small><b>{selectedOrderStatus.replaceAll("_", " ")}</b></div><ArrowRight size={15} /></button>
           )}
@@ -958,6 +1179,43 @@ function ToolTrace({ calls }: { calls: ToolCall[] }): JSX.Element {
       {open && <div className="trace-list">{calls.map((call, index) => <div className="trace-item" key={`${call.name}-${index}`}><div><span className="trace-success"><Check size={11} /></span><b>{call.name}</b></div><pre>{JSON.stringify(call.result, null, 2)}</pre></div>)}</div>}
     </div>
   );
+}
+
+function DishCards({ dishes, busy, onAdd }: { dishes: DishRecommendation[]; busy: boolean; onAdd: (dish: DishRecommendation) => void }): JSX.Element {
+  return <div className="dish-cards" aria-label="Recommended dishes">{dishes.slice(0, 3).map((dish) => <article className="dish-card" key={dish.id}>
+    <div className="dish-card-heading"><b>{dish.name}</b><span>{money(dish.price)}</span></div>
+    <p>{dish.restaurant_name}</p>
+    <div className="dish-card-facts"><span>Approx {dish.eta_minutes} min</span><span>Spice {dish.spice_level}/5</span><span>{dish.veg_type}</span></div>
+    <small>Listed allergens: {dish.allergens?.length ? dish.allergens.join(", ") : "none"}</small>
+    <button type="button" className="secondary-button" disabled={busy} onClick={() => onAdd(dish)}><Plus size={13} /> Add to cart</button>
+  </article>)}</div>;
+}
+
+function PreviewSummary({ preview, busy, highValueStep, onConfirm, onRefresh }: {
+  preview: Preview;
+  busy: boolean;
+  highValueStep: boolean;
+  onConfirm: () => void;
+  onRefresh: () => void;
+}): JSX.Element {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const remaining = Math.max(0, Math.ceil((new Date(preview.expires_at).getTime() - now) / 1000));
+  const expired = remaining <= 0;
+  return <div className="preview-card">
+    <div className="preview-header"><Check size={15} /><b>Order preview</b><span>{expired ? "Expired" : `Expires in ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`}</span></div>
+    <div className="preview-restaurant-name">{preview.restaurant.name}</div>
+    <div className="preview-lines">{preview.cart.items.map((line) => <div key={line.dish_id}><span>{line.quantity} × {line.name}</span><b>{money(line.line_total)}</b></div>)}</div>
+    <div className="preview-total"><span>Total</span><b>{money(preview.subtotal)}</b></div>
+    <div className="preview-meta"><span>Delivery address</span><b>{preview.delivery_address}</b></div>
+    <div className="preview-meta"><span>Estimated delivery</span><b>{preview.restaurant.eta_minutes} min{preview.restaurant.distance_km != null ? ` · ${preview.restaurant.distance_km} km` : ""}</b></div>
+    {highValueStep && <p className="high-value-message">This order is above ₹2,000. Confirm once more to place it.</p>}
+    {expired ? <button type="button" className="primary-button wide-button" disabled={busy} onClick={onRefresh}>Refresh preview</button> :
+      <button type="button" className="primary-button wide-button" disabled={busy} onClick={onConfirm}>{preview.requires_high_value_confirmation && !highValueStep ? "Review and continue" : "Yes, place this order"} <ArrowRight size={15} /></button>}
+  </div>;
 }
 
 function OrderTracker({ order, status }: { order: Order; status: string }): JSX.Element {

@@ -23,6 +23,7 @@ class ProfileInput(BaseModel):
 
 
 class SignupInput(ProfileInput):
+    address: str = Field(min_length=1, max_length=500)
     email: EmailStr
     password: str = Field(min_length=10, max_length=128)
     name: str = Field(min_length=1, max_length=120)
@@ -68,20 +69,35 @@ class AddCartInput(BaseModel):
     dish_id: str = Field(min_length=5, max_length=8)
     quantity: int = Field(default=1, ge=1, le=30)
     max_total: int | None = Field(default=None, ge=1, le=100000)
+    session_id: str | None = None
 
 
 class SetQuantityInput(BaseModel):
     quantity: int = Field(ge=1, le=30)
+    session_id: str | None = None
 
 
 class PreviewInput(BaseModel):
     max_total: int | None = Field(default=None, ge=1, le=100000)
+    session_id: str | None = None
 
 
 class PlaceOrderInput(BaseModel):
     confirmation_id: str
     user_confirmed: bool = False
     high_value_confirmed: bool = False
+    session_id: str | None = None
+
+
+class RestoreCartLine(BaseModel):
+    dish_id: str = Field(min_length=5, max_length=8)
+    quantity: int = Field(ge=1, le=30)
+
+
+class RestoreCartInput(BaseModel):
+    expected_revision: int = Field(ge=0)
+    items: list[RestoreCartLine] = Field(max_length=30)
+    session_id: str | None = None
 
 
 class ChatInput(BaseModel):
@@ -98,6 +114,7 @@ class RestaurantOut(BaseModel):
     rating: float
     is_open: bool
     eta_minutes: int | None = None
+    distance_km: float | None = None
 
 
 class DishOut(BaseModel):
@@ -111,6 +128,10 @@ class DishOut(BaseModel):
     price: int
     prep_minutes: int
     rating: float
+    eta_minutes: int | None = None
+    distance_km: float | None = None
+    restaurant_name: str | None = None
+    restaurant_is_open: bool | None = None
 
 
 class SearchOutput(BaseModel):
@@ -153,6 +174,7 @@ class PreviewOutput(BaseModel):
     message: str
     cart: CartOut
     restaurant: RestaurantOut
+    delivery_address: str
 
 
 class OrderOut(BaseModel):

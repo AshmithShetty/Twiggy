@@ -1,18 +1,24 @@
 from functools import lru_cache
 from pathlib import Path
 
+from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(PROJECT_ROOT / ".env", override=False)
 
 
 class Settings(BaseSettings):
     app_env: str = "development"
     app_secret_key: str = "local-only-change-this-secret"
     database_url: str = "sqlite:///./twiggy.db"
+    aws_bearer_token_bedrock: str = ""
+    aws_region: str = "us-east-2"
+    aws_location_web_api_key: str = ""
+    aws_location_routes_api_key: str = ""
+    bedrock_model_id: str = "global.amazon.nova-2-lite-v1:0"
     groq_api_key: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
-    groq_model: str = "openai/gpt-oss-20b"
     groq_transcription_model: str = "whisper-large-v3-turbo"
     llm_input_usd_per_1m: float | None = None
     llm_output_usd_per_1m: float | None = None
