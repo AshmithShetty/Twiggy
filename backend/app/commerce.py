@@ -26,6 +26,7 @@ from app.models import (
     new_id,
 )
 from app.location_routes import prime_road_metrics
+from app.catalogue_intent import category_for_name, tags_for_name
 from app.rules import dish_eligibility, effective_allergens, estimated_distance_km, estimated_eta
 
 CONFIRMATION_TTL = timedelta(minutes=5)
@@ -39,7 +40,7 @@ SEARCH_STOP_WORDS = {
     "a", "an", "and", "any", "anything", "below", "can", "dish", "dishes", "food",
     "for", "free", "friendly", "good", "in", "less", "me", "of", "option", "options", "please", "show",
     "some", "something", "than", "the", "under", "want", "within", "breakfast", "lunch", "dinner",
-    "meal", "spicy", "spice", "mild", "milder", "not", "without", "no",
+    "meal", "spicy", "spice", "mild", "milder", "not", "without", "no", "sweet", "sweets", "dessert", "desserts", "mithai", "near", "nearby",
 }
 DESSERT_DISH_PATTERN = re.compile(r"\b(?:brownie|custard|gulab\s+jamun|rasmalai|chikki|ice\s+cream|kheer)\b", re.IGNORECASE)
 
@@ -60,6 +61,8 @@ def dish_dict(
         "price": dish.price,
         "prep_minutes": dish.prep_minutes,
         "rating": dish.rating,
+        "category": category_for_name(dish.name),
+        "search_tags": tags_for_name(dish.name),
     }
     if restaurant is not None:
         result["restaurant_name"] = restaurant.name
@@ -105,6 +108,7 @@ def search_catalog(
     prime_road_metrics(user, restaurants)
     lowered_query = query.casefold().strip()
     main_meal_query = bool(re.search(r"\b(?:lunch|dinner)\b", lowered_query))
+    sweet_query = bool(re.search(r"\b(?:sweet|sweets|dessert|desserts|mithai)\b", lowered_query))
     spicy_query = bool(re.search(r"\bspicy\b", lowered_query)) and not bool(re.search(r"\b(?:less|not)\s+spicy\b", lowered_query))
     mild_query = bool(re.search(r"\b(?:mild|milder|less\s+spicy|not\s+spicy)\b", lowered_query))
     egg_exclusion_query = bool(re.search(r"\b(?:egg[ -]?free|no\s+egg|without\s+egg)\b", lowered_query))
@@ -150,6 +154,8 @@ def search_catalog(
         if restaurant.id not in eligible_restaurants:
             continue
         if main_meal_query and ("dessert" in restaurant.cuisine.casefold() or DESSERT_DISH_PATTERN.search(dish.name)):
+            continue
+        if sweet_query and not DESSERT_DISH_PATTERN.search(dish.name):
             continue
         allowed, _ = dish_eligibility(dish, user)
         if not allowed or (veg_only and dish.veg_type != "veg") or (jain_only and not dish.jain_friendly):

@@ -67,6 +67,8 @@ class Dish(Base):
     price: Mapped[int] = mapped_column(Integer)
     prep_minutes: Mapped[int] = mapped_column(Integer)
     rating: Mapped[float] = mapped_column(Float)
+    category: Mapped[str] = mapped_column(String(32), default="meal")
+    search_tags: Mapped[list[str]] = mapped_column(JSON_TYPE, default=list)
 
 
 class Cart(Base):

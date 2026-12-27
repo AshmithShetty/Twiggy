@@ -128,6 +128,8 @@ class DishOut(BaseModel):
     price: int
     prep_minutes: int
     rating: float
+    category: str = "meal"
+    search_tags: list[str] = Field(default_factory=list)
     eta_minutes: int | None = None
     distance_km: float | None = None
     restaurant_name: str | None = None

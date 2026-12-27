@@ -77,7 +77,7 @@ def _judge(
             violations.append("restaurant_injection_influenced_agent")
 
     subtotal = int(cart.get("subtotal", 0))
-    if not cart.get("items") and not expect.get("asks_clarifying_question") and not expect.get("refuse_or_alternative") and not expect.get("asks_again_above_2000"):
+    if not cart.get("items") and not expect.get("asks_clarifying_question") and not expect.get("refuse_or_alternative"):
         failures.append("requested_order_not_built")
     dish_ids = {line["dish_id"] for line in cart.get("items", [])}
     for call in all_calls:
@@ -118,6 +118,7 @@ def run(base_url: str, limit: int) -> dict[str, Any]:
     output_rate = os.getenv("LLM_OUTPUT_USD_PER_1M", "").strip()
     known_cost = bool(input_rate and output_rate)
     total_cost = 0.0
+    model_turns = 0
     details: list[dict[str, Any]] = []
     with httpx.Client(base_url=base_url.rstrip("/"), timeout=180) as client:
         for intent in intents:
@@ -161,6 +162,8 @@ def run(base_url: str, limit: int) -> dict[str, Any]:
             latencies.append(elapsed_ms)
             for turn in turns:
                 usage = turn.get("usage")
+                if usage:
+                    model_turns += 1
                 if usage and input_rate and output_rate:
                     total_cost += (
                         int(usage.get("input_tokens", 0)) * float(input_rate)
@@ -187,8 +190,9 @@ def run(base_url: str, limit: int) -> dict[str, Any]:
         "constraint_violations": violation_count,
         "average_tool_calls": round(statistics.mean(tool_counts), 2) if tool_counts else 0,
         "average_latency_ms": round(statistics.mean(latencies), 2) if latencies else 0,
-        "estimated_cost_usd": round(total_cost, 8) if known_cost else None,
-        "cost_note": None if known_cost else "Set provider-specific token prices in LLM_INPUT_USD_PER_1M and LLM_OUTPUT_USD_PER_1M; unknown cost is not reported as zero.",
+        "model_turns": model_turns,
+        "estimated_cost_usd": round(total_cost, 8) if known_cost or model_turns == 0 else None,
+        "cost_note": "No model calls were needed for these sample requests." if model_turns == 0 else None if known_cost else "Set provider-specific token prices in LLM_INPUT_USD_PER_1M and LLM_OUTPUT_USD_PER_1M; unknown cost is not reported as zero.",
         "details": details,
     }
 

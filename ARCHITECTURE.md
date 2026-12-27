@@ -46,6 +46,14 @@ Vercel serves the web app. Render hosts the API, Genie, and MCP server. Both Gen
 
 Local development runs the same FastAPI and MCP application with Uvicorn, Vite's dev server, and a SQLite database file. The hosted service uses Neon PostgreSQL. The dataset files are loaded directly from the repository in both environments.
 
+## Catalogue grounding and conversation state
+
+At startup the catalogue seeder assigns every dish a category and search tags from its provided name. An idempotent startup migration adds these fields to existing SQLite and Neon catalogues before backfilling the 3,000 rows. The original dish records remain the source of truth for diet, allergens, price, and availability.
+
+For food requests, Genie builds a typed request containing browse or order intent, dish category and words, cuisine, spice, ETA, budget, quantity, sort preference, and restaurant. It retrieves user-eligible rows through the shared `search_restaurants` tool service, then checks each requested constraint against each candidate. The result is either verified dish cards, one validated cart edit and preview, or a precise no-match response. The model cannot substitute a related dish when an exact requested combination is unavailable.
+
+The user-scoped chat session stores the latest verified cards for follow-up comparisons. Quantity and less-spicy edits use the current cart, and confirmation state binds a later `yes` to one live preview. Bedrock handles open-ended conversation with read-only search, menu, cart, and tracking tools. Catalogue matching, cart edits, and placement stay in application code. If Bedrock is unavailable, these validated ordering paths remain available and the chat returns a recovery message for other requests.
+
 ## Trust boundaries and ordering flow
 
 1. Signup/login or the required eval route creates a user-scoped signed bearer token. Every REST and MCP operation resolves its user from that token; callers do not choose a user ID.
@@ -104,7 +112,7 @@ This is dataset-level ingredient filtering, not a medical guarantee. The UI pres
 
 ## Data and persistence
 
-SQLAlchemy models persist accounts, catalog, carts, confirmations, orders, status events, chats, and group orders. On first startup, the app verifies dataset counts and imports the provided 120 restaurants and 3,000 dishes while preserving IDs. The initial implementation creates tables from SQLAlchemy metadata at startup; production migrations should be formalized with Alembic before schema changes are deployed.
+SQLAlchemy models persist accounts, catalog, carts, confirmations, orders, status events, chats, and group orders. On first startup, the app verifies dataset counts and imports the provided 120 restaurants and 3,000 dishes while preserving IDs. An idempotent startup migration adds catalogue category and tags to existing installations before the seed backfill. Future schema changes should use versioned Alembic migrations.
 
 ## Streaming and free hosting behavior
 
@@ -112,9 +120,9 @@ The browser opens the Vercel page immediately and polls Render's readiness endpo
 
 Vercel serves static assets; it does not host the MCP server or LLM key. The browser's API base URL points to Render. Render CORS allows only configured frontend origins. Secrets are injected through provider environment settings.
 
-Genie uses Bedrock's `ConverseStream` API with Nova 2 Lite for open-ended requests. Bedrock tool-use blocks are executed through the shared tool service and commerce guardrails, then returned as tool results. Simple ordering, quantity edits, less-spicy swaps, and recent-order suggestions are resolved in code through that same service. The server holds text while tool calls are possible; for safe final replies it builds a text-only prompt from the conversation and validated tool results, starts a tool-free Bedrock stream, and forwards real text deltas. This avoids sending tool-use blocks without a tool configuration. Mutations and order previews are rendered from validated server results. The chat session stores bounded transcript metadata for recent-conversation resume, choices, recommendation cards, and tool traces. Successful tool events update the browser cart immediately. A shared preview component in chat and sidebar uses the same active confirmation, and a revision-checked cart restore endpoint powers Undo. Voice input is captured by the browser's media recorder and uploaded to an authenticated API route; the backend transcribes it through Groq's Whisper endpoint with a direct HTTP request. The AWS and Groq credentials stay in the backend environment and are never sent to the browser. Browser speech synthesis reads replies aloud only when the user chooses Listen or enables Auto voice.
+Genie uses Bedrock's `ConverseStream` API with Nova 2 Lite for open-ended requests. Only read-only tools are offered to the model. Common catalogue requests, quantity edits, swaps, and recent-order suggestions are resolved in code through the shared tool service. For open-ended replies, the server builds a text-only prompt from the conversation and validated tool results, starts a tool-free Bedrock stream, and forwards text deltas. Cart mutations and order previews are rendered from validated server results. The chat session stores bounded transcript metadata for recent-conversation resume, choices, recommendation cards, and tool traces. Successful tool events update the browser cart immediately. A shared preview component in chat and sidebar uses the same active confirmation, and a revision-checked cart restore endpoint powers Undo. Voice input is captured by the browser's media recorder and uploaded to an authenticated API route; the backend transcribes it through Groq's Whisper endpoint with a direct HTTP request. The AWS and Groq credentials stay in the backend environment and are never sent to the browser. Browser speech synthesis reads replies aloud only when the user chooses Listen or enables Auto voice.
 
 ## Evaluation limits
 
-The sample-intent runner exercises 40 entries, including follow-up confirmation turns, and checks selected dishes against raw dataset records. The sample contains 13 distinct request texts. Its measured model cost is zero because those entries follow the code-based ordering path; it does not measure open-ended model quality. A menu absence is recorded as a task failure, never replaced with a fabricated item. Current local results and the four failure IDs are in `README.md`.
+The sample-intent runner exercises 40 entries, including follow-up confirmation turns, and checks selected dishes against raw dataset records. The sample contains 13 distinct request texts. Its measured model cost is zero because those entries follow the code-based ordering path; it does not measure open-ended model quality. A menu absence is recorded as a task failure, never replaced with a fabricated item. Current local results and five failure IDs are in `README.md`.
 

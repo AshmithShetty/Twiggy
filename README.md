@@ -186,21 +186,23 @@ $env:LLM_OUTPUT_USD_PER_1M = '2.50'
 ..\.venv\Scripts\python.exe scripts\evaluate_intents.py --base-url http://127.0.0.1:8000 --limit 40 --output eval-results.json
 ```
 
-The runner uses fresh users, calls the chat HTTP endpoint, sends `yes` after an order preview, sends a second `yes` for totals above ₹2,000, and checks the resulting dish IDs against the raw dataset. Latency includes token creation, chat turns, and cart reads. Price inputs shown above are illustrative [AWS Nova 2 Lite global-profile rates](https://aws.amazon.com/blogs/machine-learning/build-an-ai-powered-equipment-repair-assistant-using-amazon-bedrock-agentcore/); verify the rates for your source region before reporting a bill estimate. Unknown costs are reported as unknown rather than zero.
+The runner uses fresh users, calls the chat HTTP endpoint, sends `yes` after an order preview, sends a second `yes` for totals above ₹2,000, and checks the resulting dish IDs against the raw dataset. Latency includes token creation, chat turns, and cart reads. If no model call occurs, model cost is zero. Otherwise, set the provider-specific input and output rates to estimate cost; an unknown rate is reported as unknown.
 
-**Measured local results, 26 December 2026:**
+**Measured local results, 27 December 2026:**
 
 | Metric | Result |
 |---|---:|
 | Sample entries run | 40 |
 | Distinct request texts | 13 |
-| Task success | 36/40 (90%) |
+| Task success | 35/40 (87.5%) |
 | Constraint violations | 0 |
-| Average tool calls | 1.35 |
-| Average end-to-end latency | 255.38 ms |
+| Average tool calls | 2.10 |
+| Average end-to-end latency | 132.69 ms |
 | Estimated model cost for these 40 requests | $0.00 |
 
-The sample requests followed the deterministic commerce path, so they used zero model tokens; this is not a price estimate for open-ended model conversations. Four failed entries repeat two unavailable requests: chicken biryani in Delhi (15, 29) and a tree-nut-free dessert under ₹150 in Mumbai (20, 34). The app asks for an alternative rather than fabricating menu availability. An earlier trial showed that the model often searched and asked the user to select a dish for an otherwise clear order. The server now selects a matching eligible dish and returns a validated preview for those requests. The full per-entry report is generated as `backend/eval-results.json` when the command above runs; that file is ignored by Git to avoid committing evaluation users' traces.
+The sample requests used the validated catalogue path, so they made zero model calls. This is not a price estimate for open-ended Bedrock conversations. Five failed entries ask for unavailable combinations: the named Spice House 7 is absent from the dataset (6); chicken biryani is absent from the Delhi and Pune catalogues (15, 29); and no dessert priced below ₹150 exists in the Mumbai and Hyderabad catalogues (20, 34). The app asks for another choice instead of fabricating availability or silently swapping dishes. The earlier selector could return an unrelated dish for these requests. The full per-entry report is generated as `backend/eval-results.json`; it is ignored by Git to avoid committing evaluation users' traces.
+
+Genie now parses common requests into a typed catalogue request, filters every candidate by category, dish words, city, diet, allergens, budget, spice, and ETA, and ranks only verified matches. Browse turns show up to three cards; order turns add the selected item through the same tool service used by MCP and show the server-generated preview. Recent recommendation IDs and facts live in the user-scoped chat session for follow-up comparisons. Bedrock receives read-only tools for open-ended conversation and cannot edit the cart or place an order. If Bedrock is unavailable, the validated catalogue and checkout flow still works.
 
 ## Tests
 

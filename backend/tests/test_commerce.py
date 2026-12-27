@@ -52,10 +52,12 @@ def test_cart_blocks_diet_and_allergen_conflicts(db):
 
 def test_search_understands_meal_spice_and_egg_free_terms(db):
     customer = user(db, "user-2")
+    db.get(Restaurant, "R001").name = "Sweet Corner 85"
     db.add(Dish(id="D0006", restaurant_id="R001", name="Rasmalai", veg_type="veg", jain_friendly=True, spice_level=0, allergens=["dairy"], price=124, prep_minutes=10, rating=5.0))
     db.commit()
     assert commerce.search_catalog(db, customer, query="dinner")["dishes"]
     assert "D0006" not in {dish["id"] for dish in commerce.search_catalog(db, customer, query="dinner")["dishes"]}
+    assert [dish["id"] for dish in commerce.search_catalog(db, customer, query="sweet")["dishes"]] == ["D0006"]
     spicy = commerce.search_catalog(db, customer, query="spicy rice")
     assert [dish["id"] for dish in spicy["dishes"]] == ["D0003"]
     mild = commerce.search_catalog(db, customer, query="mild rice")

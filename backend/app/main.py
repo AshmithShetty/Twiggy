@@ -52,6 +52,7 @@ from app.schemas import (
 )
 from app.security import create_access_token, decode_access_token, hash_password, verify_password
 from app.seed import seed_database
+from app.schema_migrations import migrate_catalogue_schema
 
 MAX_TRANSCRIPTION_UPLOAD_BYTES = 25 * 1024 * 1024
 AUDIO_MIME_TYPES = {
@@ -72,6 +73,7 @@ async def lifespan(_: FastAPI):
         len(settings.app_secret_key) < 32 or settings.app_secret_key.casefold().startswith(("replace-", "your-"))
     ):
         raise RuntimeError("APP_SECRET_KEY must be changed before production startup.")
+    migrate_catalogue_schema(engine)
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         seed_database(db)

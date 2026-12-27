@@ -79,7 +79,7 @@ def test_genie_streams_final_model_text(monkeypatch, db):
     sessions: list[str] = []
 
     async def fake_converse(messages, system, tools):
-        assert messages[-1] == {"role": "user", "content": [{"text": "Find a mild dinner"}]}
+        assert messages[-1] == {"role": "user", "content": [{"text": "How does Genie work?"}]}
         assert system[0]["text"] == agent.SYSTEM_PROMPT
         assert tools["tools"][0]["toolSpec"]["name"] == "search_restaurants"
         return agent.bedrock_chat.NovaResponse(
@@ -108,7 +108,7 @@ def test_genie_streams_final_model_text(monkeypatch, db):
         return await agent.respond_to_chat(
             db,
             customer,
-            message="Find a mild dinner",
+            message="How does Genie work?",
             session_id=None,
             on_delta=receive_delta,
             on_session=_record_session,
@@ -162,7 +162,7 @@ def test_final_bedrock_stream_uses_text_only_history_after_tools(monkeypatch, db
         deltas.append(text)
 
     result = asyncio.run(agent.respond_to_chat(
-        db, customer, message="Is there a dosa available?", session_id=None, on_delta=capture,
+        db, customer, message="How is delivery ETA calculated?", session_id=None, on_delta=capture,
     ))
     assert result["reply"] == "Vegetable Dosa is available."
     assert deltas == [result["reply"]]
@@ -294,7 +294,7 @@ def test_genie_forces_visible_preview_and_waits_for_yes(monkeypatch, db):
     assert "Reply yes" in first["reply"]
     assert "I already placed" not in first["reply"]
     assert emitted == []
-    assert [call["name"] for call in first["tool_calls"]] == ["add_to_cart", "preview_order"]
+    assert [call["name"] for call in first["tool_calls"]] == ["search_restaurants", "add_to_cart", "preview_order"]
     assert first["preview"]["confirmation_id"] == first["tool_calls"][-1]["result"]["confirmation_id"]
     assert first["preview"]["delivery_address"] == customer.address
     assert [call["name"] for call in second["tool_calls"]] == ["place_order"]
@@ -345,7 +345,7 @@ def test_chicken_rice_availability_does_not_offer_unrelated_rice(db):
     assert "couldn't find a chicken rice dish" in result["reply"]
 
 
-def test_model_cannot_add_to_cart_for_availability_question(monkeypatch, db):
+def test_availability_question_never_reaches_model_cart_tools(monkeypatch, db):
     customer = db.get(User, "user-1")
     calls = 0
 
@@ -368,8 +368,8 @@ def test_model_cannot_add_to_cart_for_availability_question(monkeypatch, db):
     result = asyncio.run(agent.respond_to_chat(db, customer, message="Is there a dosa available?", session_id=None))
 
     assert result["cart"]["items"] == []
-    assert result["tool_calls"][0]["result"]["error"].startswith("The user asked to browse")
-    assert calls == 2
+    assert [call["name"] for call in result["tool_calls"]] == ["search_restaurants"]
+    assert calls == 0
 
 
 def test_order_chicken_rice_cannot_fall_back_to_unrelated_dessert(db):
@@ -421,6 +421,21 @@ def test_distance_follow_up_does_not_invent_closer_dish(db):
     result = asyncio.run(agent.respond_to_chat(db, customer, message="Which of those is closer to my address?", session_id=chat.id))
     assert "All of those options are about 3.2 km" in result["reply"]
     assert "closer" not in result["reply"].casefold()
+
+
+def test_sweet_request_only_recommends_desserts(db):
+    customer = db.get(User, "user-2")
+    db.get(agent.Restaurant, "R001").name = "Sweet Corner 85"
+    db.add(Dish(id="D0006", restaurant_id="R001", name="Rasmalai", veg_type="veg", jain_friendly=True, spice_level=0, allergens=["dairy"], price=124, prep_minutes=10, rating=5.0))
+    db.commit()
+
+    browse = asyncio.run(agent.respond_to_chat(db, customer, message="something sweet near me?", session_id=None))
+    order = asyncio.run(agent.respond_to_chat(db, customer, message="I want something sweet", session_id=None))
+
+    assert [card["name"] for card in browse["recommendations"]] == ["Rasmalai"]
+    assert "Rasmalai" in browse["reply"]
+    assert browse["cart"]["items"] == []
+    assert [item["name"] for item in order["cart"]["items"]] == ["Rasmalai"]
 
 
 def test_new_chat_allergy_removes_conflicting_cart_item(db):

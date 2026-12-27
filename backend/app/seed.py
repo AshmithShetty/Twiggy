@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import PROJECT_ROOT, settings
+from app.catalogue_intent import category_for_name, tags_for_name
 from app.models import Dish, Restaurant
 
 
@@ -22,6 +23,7 @@ def seed_database(db: Session) -> dict[str, int]:
         dish_count = db.scalar(select(func.count()).select_from(Dish)) or 0
         if existing != 120 or dish_count != 3000:
             raise RuntimeError(f"Existing catalogue is incomplete: found {existing} restaurants and {dish_count} dishes.")
+        _backfill_dish_taxonomy(db)
         return {"restaurants": existing, "dishes": dish_count}
     path = _dataset_path()
     restaurants: list[dict[str, Any]] = json.loads((path / "restaurants.json").read_text(encoding="utf-8"))
@@ -60,10 +62,25 @@ def seed_database(db: Session) -> dict[str, int]:
                 price=item["price"],
                 prep_minutes=item["prep_minutes"],
                 rating=item["rating"],
+                category=category_for_name(item["name"]),
+                search_tags=tags_for_name(item["name"]),
             )
             for item in dishes
         ]
     )
     db.commit()
     return {"restaurants": len(restaurants), "dishes": len(dishes)}
+
+
+def _backfill_dish_taxonomy(db: Session) -> None:
+    changed = False
+    for dish in db.scalars(select(Dish)):
+        category = category_for_name(dish.name)
+        tags = tags_for_name(dish.name)
+        if dish.category != category or dish.search_tags != tags:
+            dish.category = category
+            dish.search_tags = tags
+            changed = True
+    if changed:
+        db.commit()
 

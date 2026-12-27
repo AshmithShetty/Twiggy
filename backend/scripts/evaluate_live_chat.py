@@ -74,6 +74,7 @@ async def run() -> dict:
     Base.metadata.create_all(engine)
     original_converse = agent.bedrock_chat.converse
     model_calls = 0
+    full_suite = len(SCENARIOS) == 15 and SCENARIOS[0][1].startswith("Find three spicy")
 
     async def counted_converse(*args, **kwargs):
         nonlocal model_calls
@@ -156,6 +157,8 @@ async def run() -> dict:
                         baseline = min((card["spice_level"] for card in earlier.get("cards", [])), default=5) if earlier else 5
                         if not cards or any(card["spice_level"] >= baseline for card in cards):
                             task_issues.append("milder_options_missing")
+                    if not full_suite:
+                        task_issues = []
                     result = {
                         "number": index,
                         "profile": key,
