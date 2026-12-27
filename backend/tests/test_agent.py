@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 from app import agent
 from app.models import User
@@ -108,6 +109,50 @@ def test_genie_streams_final_model_text(monkeypatch, db):
     assert result["usage"] == {"input_tokens": 30, "output_tokens": 10}
     assert result["streamed_text"] is True
     assert sessions == [result["session_id"]]
+
+
+def test_final_bedrock_stream_uses_text_only_history_after_tools(monkeypatch, db):
+    customer = db.get(User, "user-1")
+    calls = 0
+    deltas: list[str] = []
+
+    async def fake_converse(messages, system, tools):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            content = [{"toolUse": {"toolUseId": "search-1", "name": "search_restaurants", "input": {"query": "dosa", "limit": 3}}}]
+        else:
+            content = [{"text": "Vegetable Dosa is available."}]
+        return agent.bedrock_chat.NovaResponse(
+            {"role": "assistant", "content": content},
+            {"input_tokens": 10, "output_tokens": 5},
+        )
+
+    async def fake_text_stream(messages, system, on_delta):
+        assert len(messages) == 1
+        assert all(set(block) == {"text"} for item in messages for block in item["content"])
+        context = json.loads(messages[0]["content"][0]["text"])
+        assert context["validated_tool_results"][0]["name"] == "search_restaurants"
+        assert context["validated_tool_results"][0]["result"]["dishes"][0]["id"] == "D0001"
+        await on_delta("Vegetable Dosa is available.")
+        return agent.bedrock_chat.NovaResponse(
+            {"role": "assistant", "content": [{"text": "Vegetable Dosa is available."}]},
+            {"input_tokens": 7, "output_tokens": 5},
+        )
+
+    monkeypatch.setattr(agent.settings, "aws_bearer_token_bedrock", "test-key")
+    monkeypatch.setattr(agent.bedrock_chat, "converse", fake_converse)
+    monkeypatch.setattr(agent.bedrock_chat, "converse_text_stream", fake_text_stream)
+
+    async def capture(text: str) -> None:
+        deltas.append(text)
+
+    result = asyncio.run(agent.respond_to_chat(
+        db, customer, message="Find a dosa", session_id=None, on_delta=capture,
+    ))
+    assert result["reply"] == "Vegetable Dosa is available."
+    assert deltas == [result["reply"]]
+    assert calls == 2
 
 
 def test_chat_stated_allergens_and_diet_restrict_commerce(db):

@@ -26,3 +26,24 @@ def test_nova_2_lite_live_tool_call():
     assert response.tool_uses[0]["name"] == "get_menu"
     assert response.tool_uses[0]["input"]["restaurant_id"] == "R001"
     assert response.usage["input_tokens"] > 0
+
+
+@pytest.mark.skipif(os.getenv("RUN_BEDROCK_LIVE") != "1", reason="Set RUN_BEDROCK_LIVE=1 to call AWS")
+def test_nova_2_lite_live_final_text_stream():
+    emitted: list[str] = []
+
+    async def on_delta(text: str) -> None:
+        emitted.append(text)
+
+    messages = [{"role": "user", "content": [{"text": (
+        'Conversation: User asked for a vegetarian dish. '
+        'Validated tool result: Vegetable Dosa costs 250 rupees. '
+        'Reply with one short sentence about this dish.'
+    )}]}]
+    response = asyncio.run(bedrock_chat.converse_text_stream(
+        messages, [{"text": "Reply using only the validated tool result."}], on_delta,
+    ))
+
+    assert response.text.strip()
+    assert "".join(emitted) == response.text
+    assert response.usage["input_tokens"] > 0

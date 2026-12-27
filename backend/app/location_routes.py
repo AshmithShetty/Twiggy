@@ -15,10 +15,13 @@ from app.models import Restaurant, User
 
 
 _CACHE_TTL = timedelta(minutes=10)
+_MAX_UNBOUNDED_ORIGINS = 15
 _cache: dict[tuple[float, float, str], tuple[datetime, float, int]] = {}
 _cache_lock = Lock()
 _retry_after: datetime | None = None
 logger = logging.getLogger(__name__)
+# httpx otherwise logs the full route URL, including its API key query parameter.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def _cache_key(user: User, restaurant: Restaurant) -> tuple[float, float, str]:
@@ -57,25 +60,27 @@ def prime_road_metrics(user: User, restaurants: Iterable[Restaurant]) -> None:
     if not missing:
         return
     url = f"https://routes.geo.{settings.aws_region}.amazonaws.com/v2/route-matrix"
-    payload = {
-        "Origins": [{"Position": [restaurant.longitude, restaurant.latitude]} for restaurant in missing],
-        "Destinations": [{"Position": [user.longitude, user.latitude]}],
-        "TravelMode": "Car",
-        "RoutingBoundary": {"Unbounded": True},
-    }
     try:
         with httpx.Client(timeout=4.0) as client:
-            response = client.post(url, params={"key": key}, json=payload)
-            response.raise_for_status()
-            rows = response.json()["RouteMatrix"]
-        expiry = datetime.now(timezone.utc) + _CACHE_TTL
-        with _cache_lock:
-            for restaurant, row in zip(missing, rows):
-                entry = row[0] if row else {}
-                if isinstance(entry, dict) and isinstance(entry.get("Distance"), (float, int)) and isinstance(entry.get("Duration"), (float, int)):
-                    distance = max(0.0, float(entry["Distance"]) / 1000)
-                    minutes = max(5, ceil(float(entry["Duration"]) / 60))
-                    _cache[_cache_key(user, restaurant)] = (expiry, distance, minutes)
+            for offset in range(0, len(missing), _MAX_UNBOUNDED_ORIGINS):
+                batch = missing[offset:offset + _MAX_UNBOUNDED_ORIGINS]
+                payload = {
+                    "Origins": [{"Position": [restaurant.longitude, restaurant.latitude]} for restaurant in batch],
+                    "Destinations": [{"Position": [user.longitude, user.latitude]}],
+                    "TravelMode": "Car",
+                    "RoutingBoundary": {"Unbounded": True},
+                }
+                response = client.post(url, params={"key": key}, json=payload)
+                response.raise_for_status()
+                rows = response.json()["RouteMatrix"]
+                expiry = datetime.now(timezone.utc) + _CACHE_TTL
+                with _cache_lock:
+                    for restaurant, row in zip(batch, rows):
+                        entry = row[0] if row else {}
+                        if isinstance(entry, dict) and isinstance(entry.get("Distance"), (float, int)) and isinstance(entry.get("Duration"), (float, int)):
+                            distance = max(0.0, float(entry["Distance"]) / 1000)
+                            minutes = max(5, ceil(float(entry["Duration"]) / 60))
+                            _cache[_cache_key(user, restaurant)] = (expiry, distance, minutes)
     except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as exc:
         # Catalog search and checkout remain usable if Location is unavailable.
         with _cache_lock:

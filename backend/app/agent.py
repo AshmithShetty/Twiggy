@@ -278,6 +278,27 @@ def _history_trace(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return compact
 
 
+def _final_text_messages(messages: list[dict[str, Any]], trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build a text-only prompt for a final Bedrock call without toolConfig."""
+    recent = [
+        {"role": item["role"], "text": item["content"]}
+        for item in messages[-12:]
+        if item.get("role") in {"user", "assistant"} and isinstance(item.get("content"), str)
+    ]
+    results: list[dict[str, Any]] = []
+    for call in trace[-8:]:
+        result = call.get("result", {})
+        if not isinstance(result, dict):
+            continue
+        if call.get("name") == "search_restaurants":
+            result = {"restaurants": result.get("restaurants", [])[:4], "dishes": result.get("dishes", [])[:8]}
+        elif call.get("name") == "get_menu":
+            result = {"restaurant": result.get("restaurant"), "dishes": result.get("dishes", [])[:30]}
+        results.append({"name": call.get("name"), "result": result})
+    context = {"conversation": recent, "validated_tool_results": results}
+    return [{"role": "user", "content": [{"text": json.dumps(context, ensure_ascii=False, default=str)}]}]
+
+
 def _recent_orders(db: Session, user: User) -> list[str]:
     rows = db.execute(
         select(OrderItem.dish_name)
@@ -728,7 +749,7 @@ async def respond_to_chat(
                     if on_stage is not None:
                         await on_stage("Writing reply")
                     final_system = [*system, {"text": "Write the final user-facing reply using only validated tool results. You cannot call tools in this response. Never claim an order was placed unless a place_order result was returned. Ask at most one question."}]
-                    final = await bedrock_chat.converse_text_stream(llm_messages, final_system, on_delta)
+                    final = await bedrock_chat.converse_text_stream(_final_text_messages(messages, trace), final_system, on_delta)
                     token_usage["input_tokens"] += final.usage["input_tokens"]
                     token_usage["output_tokens"] += final.usage["output_tokens"]
                     answer = final.text.strip() or answer
@@ -786,5 +807,5 @@ async def respond_to_chat(
     except (BotoCoreError, ClientError, ValueError, KeyError) as exc:
         logging.getLogger(__name__).exception("Bedrock chat request failed.")
         db.rollback()
-        raise HTTPException(status_code=502, detail="Genie could not reach Bedrock. Please try again.") from exc
+        raise HTTPException(status_code=502, detail="Genie could not complete the Bedrock request. Please try again.") from exc
 

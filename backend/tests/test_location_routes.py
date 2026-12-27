@@ -43,6 +43,46 @@ def test_route_matrix_supplies_road_distance_and_eta(db, monkeypatch):
     location_routes._cache.clear()
 
 
+def test_route_matrix_batches_at_aws_unbounded_limit(db, monkeypatch):
+    user = db.get(User, "user-1")
+    user.latitude = 12.98
+    user.longitude = 77.60
+    restaurants = [db.get(Restaurant, "R001")]
+    restaurants.extend(Restaurant(
+        id=f"B{index:03d}", name=f"Kitchen {index}", city="Bengaluru",
+        cuisine="South Indian", description="", latitude=12.97, longitude=77.59,
+        rating=4.0, open_hours="10:00-23:00", is_open=True, price_band=2,
+    ) for index in range(16))
+    db.add_all(restaurants[1:])
+    db.commit()
+    monkeypatch.setattr(settings, "aws_location_routes_api_key", "test-route-key")
+    monkeypatch.setattr(location_routes, "_retry_after", None)
+    location_routes._cache.clear()
+    batch_sizes: list[int] = []
+
+    class FakeClient:
+        def __init__(self, timeout):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def post(self, url, *, params, json):
+            size = len(json["Origins"])
+            batch_sizes.append(size)
+            rows = [[{"Distance": 2400, "Duration": 480}] for _ in range(size)]
+            return httpx.Response(200, request=httpx.Request("POST", url), json={"RouteMatrix": rows})
+
+    monkeypatch.setattr(location_routes.httpx, "Client", FakeClient)
+    location_routes.prime_road_metrics(user, restaurants)
+    assert batch_sizes == [15, 2]
+    assert len(location_routes._cache) == 17
+    location_routes._cache.clear()
+
+
 def test_route_fallback_when_key_is_missing(db, monkeypatch):
     monkeypatch.setattr(settings, "aws_location_routes_api_key", "")
     user = db.get(User, "user-1")

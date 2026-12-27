@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, ArrowRight, ChefHat, Clock3, Compass, LoaderCircle, MapPin, Plus, Search, ShieldCheck, SlidersHorizontal, Sparkles, Star, Utensils } from "lucide-react";
 import { api } from "./api";
+import { SelectField } from "./SelectField";
 
 export type DiscoverDish = {
   id: string;
@@ -164,7 +165,16 @@ export function Discover({ profile, sessionId, cartCount, cartSubtotal, busy, un
 
     <form className="discover-search" onSubmit={applySearch}><Search size={18} /><input value={queryInput} onChange={(event) => setQueryInput(event.target.value)} placeholder="Search dishes, restaurants, or cuisines" aria-label="Search food" /><button className="primary-button" type="submit">Search</button></form>
     <div className="discover-cuisines" aria-label="Cuisine filters">{CUISINES.map((item) => <button type="button" key={item} className={cuisine === item ? "selected" : ""} onClick={() => { setCuisine(item); setMenu(null); }}>{item}</button>)}</div>
-    <div className="discover-filters"><span><SlidersHorizontal size={15} /> Filters</span><label>Max dish price <input type="number" min="1" max="100000" value={maxPrice} onChange={(event) => setMaxPrice(event.target.value)} /></label><label>Rating <select value={minRating} onChange={(event) => setMinRating(event.target.value)}><option value="">Any</option><option value="4">4.0+</option><option value="4.5">4.5+</option></select></label><label>ETA <select value={maxEta} onChange={(event) => setMaxEta(event.target.value)}><option value="">Any</option><option value="30">Up to 30 min</option><option value="45">Up to 45 min</option><option value="60">Up to 60 min</option></select></label><label>Spice <select value={maxSpice} onChange={(event) => setMaxSpice(event.target.value)}><option value="">Any</option><option value="1">Mild</option><option value="2">Up to 2/5</option><option value="3">Up to 3/5</option><option value="5">Any spice</option></select></label><label className="discover-check"><input type="checkbox" checked={vegOnly} onChange={(event) => setVegOnly(event.target.checked)} /> Veg only</label><label className="discover-check"><input type="checkbox" checked={jainOnly} onChange={(event) => setJainOnly(event.target.checked)} /> Jain-friendly</label><label className="discover-check"><input type="checkbox" checked={openOnly} onChange={(event) => setOpenOnly(event.target.checked)} /> Open now</label></div>
+    <div className="discover-filters">
+      <span><SlidersHorizontal size={15} /> Filters</span>
+      <label>Max dish price <input type="number" min="1" max="100000" value={maxPrice} onChange={(event) => setMaxPrice(event.target.value)} /></label>
+      <SelectField label="Rating" value={minRating} onChange={setMinRating} options={[{ value: "", label: "Any" }, { value: "4", label: "4.0+" }, { value: "4.5", label: "4.5+" }]} />
+      <SelectField label="ETA" value={maxEta} onChange={setMaxEta} options={[{ value: "", label: "Any" }, { value: "30", label: "Up to 30 min" }, { value: "45", label: "Up to 45 min" }, { value: "60", label: "Up to 60 min" }]} />
+      <SelectField label="Spice" value={maxSpice} onChange={setMaxSpice} options={[{ value: "", label: "Any" }, { value: "1", label: "Mild" }, { value: "2", label: "Up to 2/5" }, { value: "3", label: "Up to 3/5" }, { value: "5", label: "Any spice" }]} />
+      <label className="discover-check"><input type="checkbox" checked={vegOnly} onChange={(event) => setVegOnly(event.target.checked)} /> Veg only</label>
+      <label className="discover-check"><input type="checkbox" checked={jainOnly} onChange={(event) => setJainOnly(event.target.checked)} /> Jain-friendly</label>
+      <label className="discover-check"><input type="checkbox" checked={openOnly} onChange={(event) => setOpenOnly(event.target.checked)} /> Open now</label>
+    </div>
     <div className="discover-safety"><ShieldCheck size={16} /> Showing food compatible with your {profile.diet} profile{profile.allergens.length ? ` and excluding ${profile.allergens.join(", ")}` : ""}{sessionId ? " plus your active chat restrictions" : ""}. Restrictions are checked again when you add an item.</div>
 
     {menu ? <div className="discover-menu-view"><button type="button" className="text-button" onClick={() => setMenu(null)}><ArrowLeft size={15} /> Back to restaurants</button><div className="discover-section-title"><div><div className="eyebrow">RESTAURANT MENU</div><h2>{menu.restaurant.name}</h2><p>{menu.restaurant.cuisine} · {menu.restaurant.rating.toFixed(1)} rating · {menu.restaurant.eta_minutes ?? "--"} min ETA</p></div><span className={menu.restaurant.is_open ? "discover-open" : "discover-closed"}>{menu.restaurant.is_open ? "Open now" : "Closed"}</span></div>{menuDishes.length ? <div className="discover-dish-grid">{menuDishes.map((dish) => <DishCard key={dish.id} dish={dish} busy={busy} onAdd={onAdd} />)}</div> : <div className="discover-empty">No dishes on this menu meet the selected filters. Adjust a filter to see more.</div>}</div> : <>

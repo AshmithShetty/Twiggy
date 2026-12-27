@@ -10,6 +10,8 @@ import {
   CircleHelp,
   Clock3,
   Copy,
+  Eye,
+  EyeOff,
   LoaderCircle,
   LogOut,
   MapPin,
@@ -34,6 +36,7 @@ import remarkGfm from "remark-gfm";
 import { api, ApiError, apiUrl, clearToken, getToken, setToken, streamApi } from "./api";
 import { speak, startAudioRecording, stopSpeaking, type AudioRecording } from "./speech";
 import { Discover, type DiscoverDish } from "./Discover";
+import { SelectField } from "./SelectField";
 
 type User = {
   id: string;
@@ -94,6 +97,8 @@ type AuthResponse = { access_token: string; user: User };
 
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const DIETS = ["veg", "jain", "eggetarian", "nonveg"];
+const CITY_OPTIONS = CITIES.map((city) => ({ value: city, label: city }));
+const DIET_OPTIONS = DIETS.map((diet) => ({ value: diet, label: diet === "nonveg" ? "Non-veg" : diet[0].toUpperCase() + diet.slice(1) }));
 const STATUS_STEPS = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
 const LocationPicker = lazy(() => import("./LocationPicker").then((module) => ({ default: module.LocationPicker })));
 
@@ -153,6 +158,7 @@ function App(): JSX.Element {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [authMode, setAuthMode] = useState<"login" | "signup">("login");
+  const [showPassword, setShowPassword] = useState(false);
   const [authForm, setAuthForm] = useState({
     email: "",
     password: "",
@@ -860,7 +866,7 @@ function App(): JSX.Element {
         </section>
         <section className="auth-panel">
           <div className="auth-panel-inner">
-            <button className="text-button auth-switch" onClick={() => setAuthMode(authMode === "login" ? "signup" : "login")}>
+            <button className="text-button auth-switch" onClick={() => { setShowPassword(false); setAuthMode(authMode === "login" ? "signup" : "login"); }}>
               {authMode === "login" ? "New to Twiggy? Create account" : "Already have an account? Sign in"}
             </button>
             <div className="eyebrow muted">{authMode === "login" ? "WELCOME BACK" : "LET'S GET YOU SET UP"}</div>
@@ -871,8 +877,8 @@ function App(): JSX.Element {
                 <>
                   <label>Your name<input required autoComplete="name" value={authForm.name} onChange={(event) => setAuthForm({ ...authForm, name: event.target.value })} /></label>
                   <div className="form-grid">
-                    <label>City<select value={authForm.city} onChange={(event) => setAuthForm({ ...authForm, city: event.target.value, address: "", latitude: null, longitude: null })}>{CITIES.map((city) => <option key={city}>{city}</option>)}</select></label>
-                    <label>Diet<select value={authForm.diet} onChange={(event) => setAuthForm({ ...authForm, diet: event.target.value })}>{DIETS.map((diet) => <option key={diet} value={diet}>{diet[0].toUpperCase() + diet.slice(1)}</option>)}</select></label>
+                    <SelectField label="City" value={authForm.city} options={CITY_OPTIONS} onChange={(city) => setAuthForm((current) => ({ ...current, city, address: "", latitude: null, longitude: null }))} />
+                    <SelectField label="Diet" value={authForm.diet} options={DIET_OPTIONS} onChange={(diet) => setAuthForm((current) => ({ ...current, diet }))} />
                   </div>
                   <label>Allergens <span className="label-optional">comma separated</span><input placeholder="peanut, dairy" value={authForm.allergens} onChange={(event) => setAuthForm({ ...authForm, allergens: event.target.value })} /></label>
                   <div className="form-grid">
@@ -883,7 +889,7 @@ function App(): JSX.Element {
                 </>
               )}
               <label>Email address<input required type="email" autoComplete="email" value={authForm.email} onChange={(event) => setAuthForm({ ...authForm, email: event.target.value })} /></label>
-              <label>Password<input required type="password" minLength={authMode === "signup" ? 10 : 1} autoComplete={authMode === "signup" ? "new-password" : "current-password"} value={authForm.password} onChange={(event) => setAuthForm({ ...authForm, password: event.target.value })} /></label>
+              <label>Password<div className="password-input"><input required type={showPassword ? "text" : "password"} minLength={authMode === "signup" ? 10 : 1} autoComplete={authMode === "signup" ? "new-password" : "current-password"} value={authForm.password} onChange={(event) => setAuthForm({ ...authForm, password: event.target.value })} /><button type="button" className="password-toggle" aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} title={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword((visible) => !visible)}>{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button></div></label>
               {error && <div className="form-error">{error}</div>}
               <button className="primary-button wide-button" disabled={busy}>{busy ? <LoaderCircle className="spin" size={18} /> : null}{authMode === "login" ? "Sign in" : "Create account"}<ArrowRight size={17} /></button>
             </form>
@@ -1103,8 +1109,8 @@ function App(): JSX.Element {
               <form className="profile-form card-panel" onSubmit={(event) => void saveProfile(event)}>
                 <div className="profile-form-heading"><div className="profile-big-avatar">{authUser.name.slice(0, 1).toUpperCase()}</div><div><h3>{authUser.name}</h3><span>{authUser.email}</span></div></div>
                 <div className="profile-grid">
-                  <label>Delivery city<select value={profileForm.city} onChange={(event) => setProfileForm({ ...profileForm, city: event.target.value, address: "", latitude: null, longitude: null })}>{CITIES.map((city) => <option key={city}>{city}</option>)}</select></label>
-                  <label>Dietary preference<select value={profileForm.diet} onChange={(event) => setProfileForm({ ...profileForm, diet: event.target.value })}>{DIETS.map((diet) => <option key={diet}>{diet}</option>)}</select></label>
+                  <SelectField label="Delivery city" value={profileForm.city} options={CITY_OPTIONS} onChange={(city) => setProfileForm((current) => ({ ...current, city, address: "", latitude: null, longitude: null }))} />
+                  <SelectField label="Dietary preference" value={profileForm.diet} options={DIET_OPTIONS} onChange={(diet) => setProfileForm((current) => ({ ...current, diet }))} />
                   <label>Allergens <span className="label-optional">comma separated</span><input value={profileForm.allergens} onChange={(event) => setProfileForm({ ...profileForm, allergens: event.target.value })} placeholder="peanut, dairy" /></label>
                   <label>Default budget <span className="label-optional">INR</span><input type="number" min="1" value={profileForm.budget} onChange={(event) => setProfileForm({ ...profileForm, budget: event.target.value })} /></label>
                   <div className="full-span"><Suspense fallback={<p className="location-help">Loading the delivery map...</p>}><LocationPicker city={profileForm.city} latitude={profileForm.latitude} longitude={profileForm.longitude} onSelect={(location) => setProfileForm((current) => ({ ...current, ...location }))} /></Suspense></div>
